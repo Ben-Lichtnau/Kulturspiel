@@ -1105,6 +1105,11 @@ def run_game(dm, clock, renderer, gs, highscores):
 
             # ── Quit-Bestätigung (modal) ──────────────────────────────────
             elif show_quit_confirm:
+                # Wurde show_quit_confirm erst in diesem Frame (durch ein früheres
+                # Event) gesetzt, ist das Overlay noch nicht gezeichnet und
+                # quit_overlay_rects noch None → dieses Event nächsten Frame behandeln.
+                if quit_overlay_rects is None:
+                    continue
                 ok_r, cancel_r = quit_overlay_rects
                 if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                     if ok_r.collidepoint(mx, my):

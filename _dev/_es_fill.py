@@ -564,7 +564,7 @@ TRANSLATIONS: dict[str, str] = {
     'Eine offene Wunde': 'Una herida abierta',
     'Eine schwere Blutung': 'Una hemorragia grave',
     'Einer nach dem anderen verbraucht': 'Consumidos uno tras otro',
-    'Eingespieltes Ritual': 'Un Rito bien ensayado',
+    'Eingespielter Ablauf': 'Una Rutina bien ensayada',
     'Entfache riskante, für dich persönlich gefährliche Unruhen, eskaliere und lenke sie, um sie in eine von 4 Richtungen enden zu lassen. Du könntest in Arbeiterrevolutionen Kultisten verdienen, deine Ressourcen trickreich im Bürgerkrieg nutzen oder dich zum Herrscher auf Lebenszeit ernennen, für ein paar Stunden wenigstens...': 'Desata disturbios arriesgados, peligrosos para ti en persona; escálalos y dirígelos para que terminen en una de 4 direcciones. Podrías ganar Adeptos en revoluciones obreras, usar con astucia tus recursos en la guerra civil o proclamarte gobernante vitalicio, al menos por unas horas...',
     'Entkräftigung': 'Extenuación',
     'Er frisst sich durch deine Diener': 'Se abre camino devorando a tus siervos',

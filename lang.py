@@ -70,6 +70,16 @@ _STRINGS: dict[str, dict[str, str]] = {
     'pile_aufgeschoben_label': {'DE': 'Aufgeschoben: {n}', 'EN': 'Forsaken: {n}', 'ES': 'Relegadas: {n}'},
     'storage_slot':      {'DE': 'Speicher {n}',      'EN': 'Vault {n}',     'ES': 'Bóveda {n}'},
 
+    # ── Ressourcen-Kreise (unten links) – Hover-Erklärtexte ──────────────────
+    # PLATZHALTER: aktuell nur der Ressourcenname; echte Erklärtexte folgen.
+    'res_desc_geld':     {'DE': 'Geld',     'EN': 'Funds',     'ES': 'Dinero'},
+    'res_desc_kultist':  {'DE': 'Kultist',  'EN': 'Cultist',   'ES': 'Adepto'},
+    'res_desc_vorrat':   {'DE': 'Vorrat',   'EN': 'Supplies',  'ES': 'Provisión'},
+    'res_desc_wissen':   {'DE': 'Wissen',   'EN': 'Knowledge', 'ES': 'Saber'},
+    'res_desc_kontakt':  {'DE': 'Kontakt',  'EN': 'Contact',   'ES': 'Contacto'},
+    'res_desc_verdacht': {'DE': 'Verdacht', 'EN': 'Suspicion', 'ES': 'Sospecha'},
+    'res_desc_reliquie': {'DE': 'Reliquie', 'EN': 'Relic',     'ES': 'Reliquia'},
+
     # ── Runde-1-Infokarte ────────────────────────────────────────────────────
     'runde1_info': {'DE': 'Diese Runde: alle Optionen auf den Ablagestapel. Kein Gefahrenzuwachs.',
                     'EN': 'This round: all options go to the Discard. Perils do not grow.', 'ES': 'Esta ronda: todas las opciones van al descarte. Los peligros no crecen.'},
@@ -279,6 +289,18 @@ _STRINGS: dict[str, dict[str, str]] = {
     'card_fx_swap_io':
         {'DE': 'Drehe die Richtung einer einfachen (1:1) Option um.',
          'EN': 'Reverse the direction of a simple (1:1) option.', 'ES': 'Invierte la dirección de una opción simple (1:1).'},
+    'card_fx_boost_uses':
+        {'DE': '+{n} Nutzungen für eine gewählte Option',
+         'EN': '+{n} uses for a chosen option', 'ES': '+{n} usos para una opción elegida'},
+    'card_fx_boost_use':
+        {'DE': '+{n} Nutzung für eine gewählte Option',
+         'EN': '+{n} use for a chosen option', 'ES': '+{n} uso para una opción elegida'},
+    'card_fx_seher_klein':
+        {'DE': 'Erleuchtung: alle Karten sichtbar',
+         'EN': 'Enlightenment: all cards visible', 'ES': 'Iluminación: todas las cartas visibles'},
+    'card_fx_seher_gross':
+        {'DE': 'Erleuchtung+: alle sichtbar, dann Karte ablegen',
+         'EN': 'Enlightenment+: all visible, then discard', 'ES': 'Iluminación+: todo visible, luego descartar'},
     'card_fx_polizei_bedingung':
         {'DE': 'Nur bei aktiver Verdacht-Gefahr und Verdacht ≤ 25',
          'EN': 'Only with an active Suspicion peril and Suspicion ≤ 25', 'ES': 'Solo con un peligro de Sospecha activo y Sospecha ≤ 25'},
@@ -357,24 +379,27 @@ _STRINGS: dict[str, dict[str, str]] = {
     # Schritt-Texte
     'tut_s0_text': {'DE': (
         "Willkommen im Tutorial!\n\n"
-        "Du spielst als Aspirant – ein Kultanwärter auf der Suche nach arkaner Macht.\n\n"
-        "Dein Ziel: Reliquien sammeln."
+        "Du spielst in diesem Spiel einen Kultanführer, der nach gängiger Praxis einen möglichst großen Reichtum anhäufen will und dann abhaut, wenn es ihm zu heiß wird.\n\n"
+        "Eine 70-Zimmer-Villa wäre schön, aber dein eigentliches Ziel ist es, Reliquien zu sammeln."
     ), 'EN': "Welcome to the tutorial!\n\n"
-             "You play as the Aspirant — a cult hopeful in search of arcane power.\n\n"
-             "Your goal: gather Relics.", 'ES': '¡Bienvenido al tutorial!\n\nJuegas como el Aspirante: un novicio del culto en busca de poder arcano.\n\nTu meta: reunir reliquias.'},
+             "In this game you play a cult leader who — as is common practice — "
+             "wants to amass as great a fortune as possible and then bolts when "
+             "things get too hot.\n\n"
+             "A 70-room villa would be nice, but your true goal is to gather "
+             "Relics.", 'ES': '¡Bienvenido al tutorial!\n\nEn este juego encarnas a un líder de culto que, como suele ser costumbre, quiere amasar la mayor riqueza posible y se larga cuando la cosa se pone fea.\n\nUna villa de 70 habitaciones estaría bien, pero tu verdadera meta es reunir reliquias.'},
 
     'tut_s1_text': {'DE': (
         "Hier unten siehst du deine 7 Ressourcen:\n\n"
         "Geld, Kultist, Vorrat, Wissen, Kontakt, Verdacht, Reliquie.\n\n"
-        "Wichtig: Verdacht ist eine NEGATIVressource – du "
-        "willst sie NICHT sammeln. Reliquien dagegen sind "
+        "Du kannst über jede Ressource hovern, um genauere Informationen zu erhalten.\n\n"
         "dein Ziel: nur mit Reliquien im Gepäck kannst du "
         "am Ende gewinnen."
     ), 'EN': "Down here you see your 7 resources:\n\n"
              "Funds, Cultist, Supplies, Knowledge, Contact, Suspicion, Relic.\n\n"
-             "Important: Suspicion is a NEGATIVE resource — you do NOT want to "
-             "gather it. Relics, by contrast, are your goal: only with Relics "
-             "in your baggage can you win in the end.", 'ES': 'Aquí abajo ves tus 7 recursos:\n\nDineros, Adepto, Provisiones, Saber, Contacto, Sospecha, Reliquia.\n\nImportante: la Sospecha es un recurso NEGATIVO: NO quieres acumularla. Las reliquias, en cambio, son tu meta: solo con reliquias en el equipaje podrás vencer al final.'},
+             "You can hover over any resource to get more detailed "
+             "information.\n\n"
+             "Your goal: only with Relics in your baggage can you win in the "
+             "end.", 'ES': 'Aquí abajo ves tus 7 recursos:\n\nDineros, Adepto, Provisiones, Saber, Contacto, Sospecha, Reliquia.\n\nPuedes pasar el cursor sobre cualquier recurso para obtener información más detallada.\n\nTu meta: solo con reliquias en el equipaje podrás vencer al final.'},
 
     'tut_s2_text': {'DE': (
         "Das ist dein Nachziehstapel.\n\n"
@@ -1288,7 +1313,7 @@ _CARD_STRINGS.update({
     'Eine offene Wunde': {'EN': 'An Open Wound', 'ES': 'Una herida abierta'},
     'Eine schwere Blutung': {'EN': 'A Grave Bleeding', 'ES': 'Una hemorragia grave'},
     'Einer nach dem anderen verbraucht': {'EN': 'Used Up One After Another', 'ES': 'Consumidos uno tras otro'},
-    'Eingespieltes Ritual': {'EN': 'A Well-Rehearsed Rite', 'ES': 'Un Rito bien ensayado'},
+    'Eingespielter Ablauf': {'EN': 'A Well-Rehearsed Routine', 'ES': 'Una Rutina bien ensayada'},
     'Entfache riskante, für dich persönlich gefährliche Unruhen, eskaliere und lenke sie, um sie in eine von 4 Richtungen enden zu lassen. Du könntest in Arbeiterrevolutionen Kultisten verdienen, deine Ressourcen trickreich im Bürgerkrieg nutzen oder dich zum Herrscher auf Lebenszeit ernennen, für ein paar Stunden wenigstens...': {'EN': "Kindle risky unrest, perilous to you personally; escalate and steer it to end in one of 4 directions. You might earn Cultists in workers' revolutions, use your resources cunningly in civil war, or name yourself ruler for life — for a few hours at least...", 'ES': 'Desata disturbios arriesgados, peligrosos para ti en persona; escálalos y dirígelos para que terminen en una de 4 direcciones. Podrías ganar Adeptos en revoluciones obreras, usar con astucia tus recursos en la guerra civil o proclamarte gobernante vitalicio, al menos por unas horas...'},
     'Entkräftigung': {'EN': 'Enervation', 'ES': 'Extenuación'},
     'Er frisst sich durch deine Diener': {'EN': 'He Eats His Way Through Your Servants', 'ES': 'Se abre camino devorando a tus siervos'},

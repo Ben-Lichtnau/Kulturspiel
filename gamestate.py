@@ -3143,7 +3143,7 @@ class GameState:
                 amount = int(card.extra[len('boost_uses'):])
             except ValueError:
                 amount = 1
-            # Eingespieltes Ritual: in der Standardfassung +5 Nutzungen (wie früher),
+            # Eingespielter Ablauf: in der Standardfassung +5 Nutzungen (wie früher),
             # nur in der TESTVERSION auf +2 reduziert.
             if not config.TESTVERSION and card.extra == 'boost_uses2':
                 amount = 5

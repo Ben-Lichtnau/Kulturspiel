@@ -577,9 +577,9 @@ BASE_OPTION_DATA = [
      [('wissen', 1, False)], [],
      'boost_uses1', 1, set(), []),
 
-    # Eingespieltes Ritual: +N Nutzungen einer gewählten Option
+    # Eingespielter Ablauf: +N Nutzungen einer gewählten Option
     # (Standardfassung +5 wie früher, TESTVERSION +2 – Umschaltung in gamestate.py)
-    ('Eingespieltes Ritual',
+    ('Eingespielter Ablauf',
      [('wissen', 3, False)], [],
      'boost_uses2', 1, set(), []),
 ]

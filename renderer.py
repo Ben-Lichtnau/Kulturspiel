@@ -86,6 +86,7 @@ class Renderer:
         self._auto_commit_lethal     = False   # Cache: würde commit_turn tödlich sein
         self._flag_tag_rects  = []  # [(rect, flag_key, card)] – für Hover-Tooltips
         self._card_ref_rects  = []  # [(rect, card_key)] – Hover-Vorschau für Kartennamen
+        self._res_bar_rects   = []  # [(rect, res)] – Hover über die Ressourcen-Kreise (unten links)
         self._export_scale    = 1   # PDF-Export: alles ×N nativ zeichnen (Standard 1 = kein Effekt)
         # Display-Skalierung (für Tooltip-Mauskoordinaten-Übersetzung)
         self._display_scale   = 1.0
@@ -912,6 +913,10 @@ class Renderer:
         if getattr(card, 'extra', None) in (
                 'erleuchtung', 'erleuchtung_discard', 'swap_io', 'wissen_floor_20'):
             n += 1
+        if getattr(card, 'extra', None) is not None and card.extra.startswith('boost_uses'):
+            n += 1
+        if card.name in ('Prophet', 'Großer Seher'):
+            n += 1
         if getattr(card, 'vertreibt_erleuchtung', False):
             n += 1
         if getattr(card, 'verdacht_razzia', False):
@@ -1395,6 +1400,21 @@ class Renderer:
                 surf = self.font_tiny.render(T('card_fx_wissen_floor'), True, wis_col)
                 self.screen.blit(surf, (ox + int(5*s), bottom_line - int(2*s)))
                 bottom_line -= int(16*s)
+            elif card.extra is not None and card.extra.startswith('boost_uses'):
+                # Eingespielter Ablauf / Bewährtes Vorgehen: +N Nutzungen für eine
+                # gewählte Option (N spiegelt die tatsächliche Boost-Menge, siehe
+                # gamestate: boost_uses2 = +5 in der Standardfassung, +2 in TEST).
+                try:
+                    _bn = int(card.extra[len('boost_uses'):])
+                except ValueError:
+                    _bn = 1
+                if not config.TESTVERSION and card.extra == 'boost_uses2':
+                    _bn = 5
+                boost_col = (150, 210, 170) if dark_bg else (30, 110, 60)
+                _bk = 'card_fx_boost_use' if _bn == 1 else 'card_fx_boost_uses'
+                surf = self.font_tiny.render(T(_bk, n=_bn), True, boost_col)
+                self.screen.blit(surf, (ox + int(5*s), bottom_line - int(2*s)))
+                bottom_line -= int(16*s)
 
             if getattr(card, 'vertreibt_erleuchtung', False):
                 vert_col = (160, 120, 200) if dark_bg else (90, 50, 160)
@@ -1553,6 +1573,18 @@ class Renderer:
                         folge_lines, ox + int(5*s), bottom_line, self.font_tiny,
                         card, eff_w - int(10*s))
                     bottom_line -= fh + int(2*s)
+
+            # Seher: erklärt ÜBER dem Insert-Hinweis (Folgekarten-Zeile), was die
+            # eingespielte Erleuchtungs-Karte bewirkt. Bottom-verankert wie die
+            # Folgekarten-Zeile darunter (Text-Unterkante auf bottom_line), damit
+            # es die Folgekarten-Zeile nicht überlappt.
+            if card.name in ('Prophet', 'Großer Seher'):
+                seher_col = (200, 175, 235) if dark_bg else (110, 60, 165)
+                _sk = 'card_fx_seher_gross' if card.name == 'Großer Seher' else 'card_fx_seher_klein'
+                _sh = self.font_tiny.get_height()
+                surf = self.font_tiny.render(T(_sk), True, seher_col)
+                self.screen.blit(surf, (ox + int(5*s), bottom_line - _sh))
+                bottom_line -= _sh + int(2*s)
 
             # ── Kombi-Formel („a + b = d") unten auf der Karte ───────────────
             # Bricht – wie die Folgekarten-Zeile – wort-/symbolweise auf mehrere
@@ -2188,11 +2220,14 @@ class Renderer:
         preview    = gs.preview_after_selection()
         r          = 60   # Radius der großen Ressourcenkreise (~20% kleiner)
         target_res = gs.next_danger_target()
+        self._res_bar_rects = []   # je Frame neu sammeln (für Hover-Tooltips)
         for i, res in enumerate(RES_ORDER):
             cx = RESOURCE_BAR_X + i * RESOURCE_BAR_SPACING + RESOURCE_BAR_SPACING // 2
             cy = RESOURCE_BAR_Y + 66
 
             self.draw_circle_resource(res, cx, cy, radius=r)
+            self._res_bar_rects.append(
+                (pygame.Rect(cx - r, cy - r, 2 * r, 2 * r), res))
 
             current     = gs.resources[res]
             preview_val = preview.get(res, current)
@@ -2230,6 +2265,50 @@ class Renderer:
                 self.screen.blit(ds, (lx + gv.get_width() + gap, bot_y))
             else:
                 self.screen.blit(ds, (cx - ds.get_width() // 2, bot_y))
+
+    def draw_resource_bar_tooltip(self):
+        """Hover über einen der Ressourcen-Kreise (unten links) → Erklärtext
+        mittig auf dem Bildschirm, im Stil der Kartenvorschau. Der Text kommt
+        über T('res_desc_<res>') (aktuell Platzhalter = Ressourcenname)."""
+        if not self._res_bar_rects:
+            return
+        raw_mx, raw_my = pygame.mouse.get_pos()
+        mx = int((raw_mx - self._display_ox) / self._display_scale)
+        my = int((raw_my - self._display_oy) / self._display_scale)
+        res = None
+        for rect, r in self._res_bar_rects:
+            if rect.collidepoint(mx, my):
+                res = r
+                break
+        if res is None:
+            return
+        title = TCard(RES_NAMES[res])
+        body  = T('res_desc_' + res)
+
+        box_w   = 460
+        pad     = 16
+        line_h  = self.font_small.get_height() + 4
+        lines   = self._wrap_text(body, self.font_small, box_w - 2 * pad, max_lines=16)
+        title_s = self.font_big.render(title, True, RESOURCE_COLORS[res])
+        box_h   = pad + title_s.get_height() + 8 + len(lines) * line_h + pad
+        bx      = (WIDTH  - box_w) // 2
+        by      = (HEIGHT - box_h) // 2
+
+        shadow = pygame.Surface((box_w + 12, box_h + 12), pygame.SRCALPHA)
+        shadow.fill((0, 0, 0, 150))
+        self.screen.blit(shadow, (bx - 6, by - 6))
+        bg = pygame.Surface((box_w, box_h), pygame.SRCALPHA)
+        bg.fill((20, 18, 24, 245))
+        self.screen.blit(bg, (bx, by))
+        pygame.draw.rect(self.screen, (210, 190, 120),
+                         (bx, by, box_w, box_h), 2, border_radius=6)
+
+        self.screen.blit(title_s, (bx + (box_w - title_s.get_width()) // 2, by + pad))
+        ty = by + pad + title_s.get_height() + 8
+        for ln in lines:
+            s = self.font_small.render(ln, True, (236, 230, 220))
+            self.screen.blit(s, (bx + pad, ty))
+            ty += line_h
 
     # ── Folgekarten-Auswahl-Overlay ──────────────────────────────────────────
 
@@ -3758,6 +3837,7 @@ class Renderer:
         if not _card_overlay_open:
             self.draw_flag_tooltips()
             self.draw_card_hover_preview()
+            self.draw_resource_bar_tooltip()
 
         if gs.pending_storage_select is not None:
             self.draw_storage_select_overlay(gs)
