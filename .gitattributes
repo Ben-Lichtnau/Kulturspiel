@@ -1,0 +1,8 @@
+# Normalise line endings: store text as LF in the repo, check out native on Windows.
+* text=auto eol=lf
+
+# Treat these as binary (never touch line endings, never try to diff/merge).
+*.exe  binary
+*.pdf  binary
+*.png  binary
+*.pkl  binary

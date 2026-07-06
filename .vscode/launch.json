@@ -1,0 +1,23 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "PDF Export (export_pdf.py)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/_dev/export_pdf.py",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "justMyCode": true
+        },
+        {
+            "name": "Kulturspiel (kulturspiel.py)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/kulturspiel.py",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "justMyCode": true
+        }
+    ]
+}

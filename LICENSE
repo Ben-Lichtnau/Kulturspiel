@@ -1,0 +1,49 @@
+Kulturspiel — Copyright (c) 2026 benhg
+All rights reserved.
+
+THIS IS A NON-COMMERCIAL, UNOFFICIAL FAN PROJECT.
+
+1. Purpose and status
+   Kulturspiel is a hobby project, published for private, educational and
+   portfolio purposes only. It is an original reimplementation, written from
+   scratch, of a single-player cult-management card game. It is INSPIRED BY the
+   mobile game "Underhand". It is NOT affiliated with, endorsed by, sponsored by
+   or connected to the creators or publishers of "Underhand" in any way.
+   "Underhand" and all related names, logos and trademarks are the property of
+   their respective owners and are used here only nominatively — that is, purely
+   to describe the inspiration for this project.
+
+2. No copied assets
+   This project contains no artwork, audio, fonts, story text or other assets
+   taken from "Underhand" or from any other third-party work. All graphics are
+   generated procedurally by the code in this repository, and all text is the
+   author's own, original writing.
+
+3. Grant of rights
+   The source code and content of this repository are provided "as is" with all
+   rights reserved by the author, EXCEPT that you are hereby permitted, for
+   NON-COMMERCIAL purposes only, to:
+     (a) view, download and run the software for your own private use;
+     (b) study and modify the source code for your own private use;
+     (c) redistribute unmodified copies of this repository, provided this
+         license file and all attribution are kept fully intact.
+
+4. Prohibited without the author's prior written permission
+     - ANY commercial use whatsoever (selling, paid distribution, bundling,
+       advertising, monetisation, in-app purchases, etc.);
+     - publishing modified versions or derivative works;
+     - removing or altering this license or the attribution in section 1.
+
+5. Good-faith takedown
+   The author believes in good faith that this project infringes no one's
+   rights. Nevertheless, any rights holder who disagrees may simply contact the
+   author, and the project will be promptly amended or taken down. No dispute or
+   litigation is intended or invited by publishing this work.
+
+6. No warranty and no liability
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHOR BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+   ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+   WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
