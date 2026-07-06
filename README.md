@@ -9,17 +9,14 @@ with hand-written procedural graphics (no image assets).
 > ⚠️ **Unofficial, non-commercial fan project.** Kulturspiel is an original
 > reimplementation *inspired by* the mobile game **Underhand**. It is **not**
 > affiliated with, endorsed by, or connected to Underhand's creators or
-> publishers. It shares only the general *idea and mechanics* of a solo
-> cult-management card game — game mechanics are not protected by copyright.
-> It contains **no assets, artwork, or text from Underhand**: every graphic is
-> generated procedurally in code and every line of text is original. See
-> [LICENSE](LICENSE) for the full terms and a good-faith takedown notice.
+> publishers. 
+> See [LICENSE](LICENSE) for the full terms and a good-faith takedown notice.
 
 ---
 
 ## Features
 
-- **Solo card game** with resource conversion, escalating dangers, and a god to summon.
+- **Solo card game** with resource conversion, escalating dangers, and gods to summon.
 - **Seven resources** — Money, Cultist, Supplies, Knowledge, Contacts, Relic, and the ever-present **Suspicion**.
 - **Multiple playable characters**, each with their own starting conditions and twists.
 - **Fully procedural rendering** — cards, effects, shatter/particle animations, and UI are all drawn in code; no external image or font files are bundled.
