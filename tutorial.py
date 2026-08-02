@@ -9,7 +9,7 @@ from config import (
     TEXT_LIGHT, TEXT_DIM,
     DRAW_X, DRAW_Y, DISC_X, DISC_Y, CARD_W, CARD_H,
     CT_OPTION, CT_RESOURCE, CT_CHOICE,
-    WEITERE_X, WEITERE_Y, UNBENUTZT_X, UNBENUTZT_Y,
+    WEITERE_X, WEITERE_Y, ARCHIV_X, ARCHIV_Y,
     STORE_X, STORE_Y,
     SLOT_WISSEN_THRESHOLDS,
 )
@@ -227,16 +227,16 @@ class TutorialController:
              'advance':   'dismiss',
              'hint':      T('tut_hint_weiter')},
 
-            # 23 – Ungenutzte-Optionen-Stapel
+            # 23 – Archiv
             {'text':    T('tut_s21_text'),
-             'highlight': 'unbenutzt_pile',
+             'highlight': 'archiv_pile_hl',
              'advance':   'dismiss',
              'hint':      T('tut_hint_weiter'),
-             'on_enter':  '_reveal_unbenutzte'},
+             'on_enter':  '_reveal_archiv'},
 
             # 24 – Rückholen via Kontakte
             {'text':    T('tut_s22_text'),
-             'highlight': 'unbenutzt_pile',
+             'highlight': 'archiv_pile_hl',
              'advance':   'dismiss',
              'hint':      T('tut_hint_weiter')},
 
@@ -441,11 +441,11 @@ class TutorialController:
         gs._cascade_draw()
 
     def _setup_kultopfer_demo(self, gs):
-        """Macht den Ungenutzt-Stapel sichtbar und beschwört 'Großes Kultopfer'
+        """Macht den Archiv sichtbar und beschwört 'Großes Kultopfer'
         oben auf den Nachziehstapel. Startet sofort die Cascade, sodass die
         Karte parallel zur erscheinenden Textbox ins Spielfeld wandert."""
         from cards import Card
-        gs.tutorial_hide_unbenutzte = False
+        gs.tutorial_hide_archiv = False
         gs.runde1_info_sprite = None
         kultopfer = Card(CT_OPTION, 'Großes Kultopfer',
                          [('kultist', 20, False)],
@@ -468,10 +468,10 @@ class TutorialController:
             _o('Kontaktaufnahme',   [('geld', 1, False)], [('kontakt', 1, False)]),
         ]
 
-    def _reveal_unbenutzte(self, gs):
-        """Macht den Ungenutzte-Stapel sichtbar (bleibt leer – Großes Kultopfer
+    def _reveal_archiv(self, gs):
+        """Macht den Archiv sichtbar (bleibt leer – Großes Kultopfer
         kommt stattdessen über den Nachziehstapel ins Spielfeld, siehe Step 20)."""
-        gs.tutorial_hide_unbenutzte = False
+        gs.tutorial_hide_archiv = False
         gs.runde1_info_sprite = None
 
     def _reveal_storage(self, gs):
@@ -509,10 +509,10 @@ class TutorialController:
         gs._folge_choices     = []
         gs.pending_folge_choice = None
         gs.weitere_viewing    = None
-        gs.unbenutzte_viewing = None
+        gs.archiv_viewing = None
         gs.discard_pile       = []
         gs.weitere_optionen_pile    = []
-        gs.unbenutzte_optionen_pile = []
+        gs.archiv_pile = []
 
         # Abreise-Zustand zurücksetzen
         gs.abreise_mode           = None
@@ -570,7 +570,7 @@ class TutorialController:
         gs.draw_pile            = []
         gs.discard_pile         = []
         gs.weitere_optionen_pile    = []
-        gs.unbenutzte_optionen_pile = []
+        gs.archiv_pile = []
         gs.storage_slots        = [None, None]
         gs.selection            = []
         gs.shuffle_state        = 'idle'
@@ -581,13 +581,13 @@ class TutorialController:
         gs._folge_choices       = []
         gs.pending_folge_choice = None
         gs.weitere_viewing      = None
-        gs.unbenutzte_viewing   = None
+        gs.archiv_viewing   = None
         gs.abreise_mode         = None
         gs.abreise_confirm      = None
         gs.abreise_warning_popup = None
         gs.tutorial_hide_abreise = True
         gs.tutorial_hide_weitere = True
-        gs.tutorial_hide_unbenutzte = True
+        gs.tutorial_hide_archiv = True
         gs.tutorial_hide_storage = True
         # Wissens-Restriktion aufheben, damit alle Demo-Karten direkt face-up
         # in den Slots erscheinen.
@@ -603,7 +603,7 @@ class TutorialController:
         gs.draw_pile            = []
         gs.discard_pile         = []
         gs.weitere_optionen_pile    = []
-        gs.unbenutzte_optionen_pile = []
+        gs.archiv_pile = []
         gs.selection            = []
         gs.shuffle_state        = 'idle'
         gs.shuffle_t            = 0.0
@@ -613,7 +613,7 @@ class TutorialController:
         gs._folge_choices       = []
         gs.pending_folge_choice = None
         gs.weitere_viewing      = None
-        gs.unbenutzte_viewing   = None
+        gs.archiv_viewing   = None
 
     def _setup_god_demo(self, gs):
         """Spielfeld leeren, reichlich Geld geben, Geld-Gott auf Stufe 1
@@ -1047,9 +1047,9 @@ class TutorialController:
         elif hl == 'weitere_pile':
             self._draw_highlight(screen,
                 pygame.Rect(WEITERE_X, WEITERE_Y, CARD_W, CARD_H), (100, 200, 255), t)
-        elif hl == 'unbenutzt_pile':
+        elif hl == 'archiv_pile_hl':
             self._draw_highlight(screen,
-                pygame.Rect(UNBENUTZT_X, UNBENUTZT_Y, CARD_W, CARD_H), (100, 200, 255), t)
+                pygame.Rect(ARCHIV_X, ARCHIV_Y, CARD_W, CARD_H), (100, 200, 255), t)
         elif hl == 'storage':
             for entry in self.renderer.storage_slot_rects:
                 self._draw_highlight(screen, entry[1], (100, 200, 255), t)

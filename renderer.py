@@ -8,6 +8,7 @@ import pygame
 
 import settings
 import config
+import difficulty
 from lang import T, TCard
 from cards import (razzia_cost, make_insert_card, FLAG_DISPLAY, FLAG_TIP_BY_KEY,
                    resource_card_title)
@@ -21,7 +22,7 @@ from config import (
     CARD_W, CARD_H, RES_R,
     UPPER_ROW_Y, LOWER_ROW_Y,
     SLOT_X, SLOT_Y, DRAW_X, DRAW_Y, DISC_X, DISC_Y,
-    WEITERE_X, WEITERE_Y, UNBENUTZT_X, UNBENUTZT_Y,
+    WEITERE_X, WEITERE_Y, ARCHIV_X, ARCHIV_Y,
     SLOT_WISSEN_THRESHOLDS, SLOT_COUNT,
     RESOURCE_BAR_Y, RESOURCE_BAR_X, RESOURCE_BAR_SPACING,
     PILE_DIVIDER_X,
@@ -47,7 +48,7 @@ def _ease_out(t):
     return 1 - (1 - t) ** 3
 
 from carddata import (INSERT_CARD_DATA, GAME_OVER_TEXTS, DANGER_BASES,
-                      CHARACTERS, KOMBI_GROUPS)
+                      CHARACTERS, KOMBI_GROUPS, SPIEGEL_SCHLIFF_BASIS)
 
 
 
@@ -76,7 +77,7 @@ class Renderer:
         self.storage_slot_rects = []   # [(si, rect), ...]
         self.storage_refund_btn_rects = []   # [(si, rect), ...] "Erhalte …"-Knöpfe (aktive leere Slots)
         self.weitere_rect       = None
-        self.unbenutzte_rect    = None
+        self.archiv_rect    = None
         self.abreise_btn_rect   = None
         self._verdacht_now           = 0       # aktueller Verdacht (für Razzia-Kostenanzeige)
         self._verdacht_gefahr_now    = 0       # aktueller Verdacht-Gefahr-Level (für polizei_bedingung)
@@ -184,6 +185,11 @@ class Renderer:
     # KEIN zweites Tooltip-Dict mehr pflegen – nur dynamische Sonderfälle unten.
 
     def _flag_tooltip_text(self, key, card):
+        if key == 'zuege':
+            m = getattr(card, 'zuege', 1)
+            if m <= 1:
+                return T('flagtip_zuege_1')
+            return T('flagtip_zuege_n', m=m, extra=m - 1)
         if key == 'gierig':
             parts = []
             for res, cnt, _ in card.inputs:
@@ -488,18 +494,18 @@ class Renderer:
         return result
 
     def draw_spiegel_schliff_product(self, card, cx, cy, max_w=120, small=False):
-        """Zeigt das dynamische Spiegelschliff-Produkt: Verdacht = 25 − Geld."""
+        """Zeigt das dynamische Spiegelschliff-Produkt: Verdacht = BASIS − Geld."""
         geld, is_concrete = self._spiegel_schliff_geld_for(card)
         if is_concrete:
-            verdacht = max(0, 25 - geld)
+            verdacht = max(0, SPIEGEL_SCHLIFF_BASIS - geld)
             if verdacht > 0:
                 self.draw_resource_group(
                     [('verdacht', verdacht, False)], cx, cy, max_w=max_w, small=small)
             return
-        # Generische Formel: [Verdacht] = 25 − [Geld]
+        # Generische Formel: [Verdacht] = BASIS − [Geld]
         r = self._small_circle_dims()[0] if small else RES_R
         gap = 6
-        ts_eq = self.font_big.render("= 25 −", True, (255, 255, 255))
+        ts_eq = self.font_big.render(f"= {SPIEGEL_SCHLIFF_BASIS} −", True, (255, 255, 255))
         unit_w = r * 2 + gap + ts_eq.get_width() + gap + r * 2
         x = cx - unit_w // 2 + r
         self.draw_circle_resource('verdacht', x, cy, radius=r)
@@ -1221,6 +1227,14 @@ class Renderer:
                     _sc = RESOURCE_COLORS.get(_spi_res, (150, 150, 150))
                     tag_specs.append((f'benutzt_auf_{_spi_res}',
                                       f"✓ {TCard(RES_NAMES.get(_spi_res, _spi_res))}", _sc))
+        # „m Zug/Züge": ersetzt die früheren zwei Chips GANZER ZUG und push(N+1).
+        # m = eigener Zug + automatische Zusatzbestätigungen. Parametrisch,
+        # deshalb hier gebaut statt über FLAG_DISPLAY.
+        _zuege = getattr(card, 'zuege', 0)
+        if _zuege >= 1:
+            _zcol = (210, 160, 90) if dark_bg else (160, 100, 20)
+            _wort = T('zug_singular') if _zuege == 1 else T('zug_plural')
+            tag_specs.append(('zuege', f"{_zuege} {_wort}", _zcol))
         # Folgekarten werden NICHT als Tag angezeigt, sondern als Textzeile
         # unten auf der Karte (im bottom_line-Bereich, s.u.).
         dtag_col = (170, 195, 235) if dark_bg else (50, 80, 160)
@@ -1693,6 +1707,19 @@ class Renderer:
             scale_x = 1 - sprite.flip_t * 2 if sprite.flip_t < 0.5 else (sprite.flip_t - 0.5) * 2
             scale_x = max(0.05, scale_x)
         face_down = sprite.face_down and not force_face_up
+        # Flip-Kauf („Lies die Litanei rückwärts"): die Karte rotiert um ihren
+        # Mittelpunkt. Sie wird dabei UNVERÄNDERT gezeichnet – der Tausch von
+        # Edukt und Produkt entsteht rein geometrisch, weil die Zeilen ihre
+        # Plätze tauschen. Text steht dann kopf; genau das ist der Gag.
+        flip_angle = self._flip_angle_for(sprite)
+        if flip_angle > 0.0 and not face_down:
+            sprite.render_affordable       = affordable
+            sprite.render_highlight_danger = highlight_danger
+            snap = self._capture_card_snapshot(sprite)
+            rot  = pygame.transform.rotate(snap, flip_angle)
+            self.screen.blit(rot, rot.get_rect(
+                center=(x + CARD_W // 2, y + CARD_H // 2)))
+            return
         if face_down:
             self.draw_card_back(x, y, scale_x=scale_x)
         else:
@@ -1703,6 +1730,15 @@ class Renderer:
                            scale_x=scale_x,
                            bpm=bpm,
                            pulse_lift=pulse_lift)
+
+    def _flip_angle_for(self, sprite):
+        """Rotationswinkel dieses Sprites (0 = normal, 180 = auf dem Kopf).
+        Der Renderer hält keinen eigenen Zustand – Zeit und Winkel verwaltet
+        gamestate._tick_flip, damit die Animation an dt hängt."""
+        gs = getattr(self, '_gs_ref', None)
+        if gs is None:
+            return 0.0
+        return gs.flip_angle_of(sprite)
 
     def _draw_destroy_anim(self, sprite):
         # InfoCardSprite hat keinen Shatter-Baum → alter Partikel-Burst
@@ -1928,14 +1964,14 @@ class Renderer:
             self.draw_empty_pile(x, y, T('pile_weitere'))
         self.weitere_rect = pygame.Rect(x, y, CARD_W, CARD_H)
 
-    def draw_unbenutzte_optionen_pile(self, gs):
-        if getattr(gs, 'tutorial_hide_unbenutzte', False):
-            self.unbenutzte_rect = None
+    def draw_archiv_pile(self, gs):
+        if getattr(gs, 'tutorial_hide_archiv', False):
+            self.archiv_rect = None
             return
-        x, y = UNBENUTZT_X, UNBENUTZT_Y
-        n    = len(gs.unbenutzte_optionen_pile)
+        x, y = ARCHIV_X, ARCHIV_Y
+        n    = len(gs.archiv_pile)
         info = gs.runde1_info_sprite
-        if gs.unbenutzte_viewing is not None:
+        if gs.archiv_viewing is not None:
             rect = pygame.Rect(x, y, CARD_W, CARD_H)
             pygame.draw.rect(self.screen, (55, 48, 68), rect, border_radius=8)
             pygame.draw.rect(self.screen, (140, 110, 170), rect, 2, border_radius=8)
@@ -1944,16 +1980,16 @@ class Renderer:
         else:
             # Untergrund immer zeichnen (sichtbar durch Auflöse-Animation hindurch)
             if n > 0:
-                top = gs.unbenutzte_optionen_pile[0]
+                top = gs.archiv_pile[0]
                 self.draw_card(top, x, y, selected_order=0, affordable=False, bpm=60)
-                num = self.font_label.render(T('pile_aufgeschoben_label', n=n), True, TEXT_LIGHT)
+                num = self.font_label.render(T('pile_archiv_label', n=n), True, TEXT_LIGHT)
                 self.screen.blit(num, (x + 5, y + CARD_H + 4))
             else:
-                self.draw_empty_pile(x, y, T('pile_aufgeschoben'))
+                self.draw_empty_pile(x, y, T('pile_archiv'))
             # Auflöse-Animation darüber legen
             if info is not None and info.destroying:
                 self._draw_destroy_anim(info)
-        self.unbenutzte_rect = pygame.Rect(x, y, CARD_W, CARD_H)
+        self.archiv_rect = pygame.Rect(x, y, CARD_W, CARD_H)
 
     def _draw_runde1_info_card(self, x, y, gs=None):
         rect = pygame.Rect(x, y, CARD_W, CARD_H)
@@ -2063,13 +2099,12 @@ class Renderer:
         self._end_overlay_hovers()
         return rects
 
-    def draw_unbenutzte_viewing(self, gs):
-        if gs.unbenutzte_viewing is None:
+    def draw_archiv_viewing(self, gs):
+        if gs.archiv_viewing is None:
             return []
-        viewing = gs.unbenutzte_viewing
+        viewing = gs.archiv_viewing
         cards   = viewing['cards']   # Liste, ein Slot kann None sein
         phase   = viewing['phase']
-        behalten = viewing.get('behalten', set())
 
         n       = len(cards)
         gap     = 24
@@ -2082,12 +2117,12 @@ class Renderer:
         self.screen.blit(overlay, (0, 0))
         self._begin_overlay_hovers()
 
-        if phase == 'ablage':
-            titel  = T('viewing_unbenutzte_ablage')
-            anweis = T('viewing_instr_auswahl')
+        if phase == 'opfer':
+            titel  = T('viewing_archiv_opfer')
+            anweis = T('viewing_instr_archiv_opfer')
         else:
-            titel  = T('viewing_weitere_behalten')
-            anweis = T('viewing_instr_behalten')
+            titel  = T('viewing_archiv_waehlen')
+            anweis = T('viewing_instr_archiv_waehlen')
 
         ts = self.font_huge.render(titel, True, TEXT_LIGHT)
         self.screen.blit(ts, ((WIDTH - ts.get_width()) // 2, card_y - 64))
@@ -2105,9 +2140,13 @@ class Renderer:
                 self.screen.blit(leer, (cx + (CARD_W - leer.get_width()) // 2,
                                         card_y + CARD_H // 2 - leer.get_height() // 2))
             else:
-                sel = (1 if i in behalten else 0) if phase == 'behalten' else 0
-                r = self.draw_card(card, cx, card_y, selected_order=sel, affordable=False,
+                r = self.draw_card(card, cx, card_y, selected_order=0, affordable=False,
                                    in_overlay=True)
+                # Opferphase: rot umranden – diese Wahl vernichtet die Karte.
+                if phase == 'opfer':
+                    pygame.draw.rect(self.screen, (215, 80, 80),
+                                     (cx - 3, card_y - 3, CARD_W + 6, CARD_H + 6),
+                                     3, border_radius=8)
                 rects.append((r, i))
 
         self._end_overlay_hovers()
@@ -2615,10 +2654,13 @@ class Renderer:
         title = self.font_huge.render(T('all_unlocked_title'), True, (230, 195, 80))
         self.screen.blit(title, (box_rect.centerx - title.get_width() // 2, box_y + 24))
 
+        # Kampagnenspezifische Glückwunsch-Zeilen: Samhain (Original) bezwungen
+        # bzw. Beltane geschafft mit Hinweis auf das unerbittliche Original.
+        mode = difficulty.get()
         lines = [
-            T('all_unlocked_line1'),
+            T(f'all_unlocked_{mode}_line1'),
             "",
-            T('all_unlocked_line2'),
+            T(f'all_unlocked_{mode}_line2'),
         ]
         ty = box_y + 105
         for line in lines:
@@ -2912,6 +2954,8 @@ class Renderer:
             msg_text = T('prompt_boost', n=amt)
         elif mode in ('egbert_rabatt', 'wiederverwertung_rabatt'):
             msg_text = T('prompt_rabatt_vergabe')
+        elif mode == 'flip_buy':
+            msg_text = T('prompt_flip_buy')
         else:
             msg_text = T('prompt_tauschen')
         surf = pygame.Surface((WIDTH, 50), pygame.SRCALPHA)
@@ -3018,7 +3062,7 @@ class Renderer:
                 cx = row2_x0 + (idx - row1_n) * (panel_w + gap)
                 cy = row2_y
 
-            unlock_req = char.get('unlock_req', 0)
+            unlock_req = difficulty.effective_unlock_req(char)
             unlocked   = global_best >= unlock_req
             hovered    = unlocked and (idx == hover_idx)
             main_res   = char.get('main_res')
@@ -3173,7 +3217,7 @@ class Renderer:
         for rect, idx, unlocked in rects:
             char = characters[idx]
             if not unlocked:
-                req     = char.get('unlock_req', 0)
+                req     = difficulty.effective_unlock_req(char)
                 req_txt = hs_font.render(str(req), True, (240, 240, 245))
                 tx = (rect.width  - req_txt.get_width())  // 2
                 ty = (rect.height - req_txt.get_height()) // 2 - v_lift
@@ -3245,7 +3289,7 @@ class Renderer:
 
         # ── Spawn-Phase ───────────────────────────────────────────────────────
         for idx, char in enumerate(characters):
-            req = char.get('unlock_req', 0)
+            req = difficulty.effective_unlock_req(char)
             if req <= 0 or global_best >= req:
                 continue
             rate = self._CS_SPAWN_BASE * 0.87 ** max(0,req - hs_eff)
@@ -3373,7 +3417,7 @@ class Renderer:
         punch_surfs = {}  # card_idx → punch_surf (für Textmaske im Aufrufer)
 
         for idx, char in enumerate(characters):
-            if global_best >= char.get('unlock_req', 0):
+            if global_best >= difficulty.effective_unlock_req(char):
                 continue
 
             rect = card_rects[idx]
@@ -3609,6 +3653,20 @@ class Renderer:
         self._beschlagnahmung_target = gs._beschlagnahmung_target()
         self._gs_ref = gs
         self._auto_commit_lethal = gs._auto_commit_lethal()
+        # Flip-Kauf: gehovertes Ziel je Frame melden. gamestate._tick_flip macht
+        # daraus die Rotation (Zeitsteuerung gehört dorthin, der Renderer kennt
+        # kein dt). Nur gültige Ziele rotieren – s. flip_target_valid.
+        gs.flip_hover_id = None
+        if (gs.pending_card_target is not None
+                and gs.pending_card_target.get('mode') == 'flip_buy'
+                and not gs.flip_anim_locked()):
+            mx, my = self.mouse
+            for _sp in list(gs.slots) + list(gs.storage_slots):
+                if _sp is None or not gs.flip_target_valid(_sp):
+                    continue
+                if pygame.Rect(int(_sp.x), int(_sp.y), CARD_W, CARD_H).collidepoint(mx, my):
+                    gs.flip_hover_id = id(_sp)
+                    break
         # Raserei-Anzeige braucht Zugriff auf die laufende Auswahl,
         # um pro Karte die gewählten Kultisten zu finden.
         self._gs_selection_ref = list(gs.selection)
@@ -3656,7 +3714,7 @@ class Renderer:
             self.draw_empty_pile(DISC_X, DISC_Y, T('pile_disc'))
 
         self.draw_weitere_optionen_pile(gs)
-        self.draw_unbenutzte_optionen_pile(gs)
+        self.draw_archiv_pile(gs)
 
         self.slot_rects = []
         self.switch_arrow_rects = []   # (rect, idx) – Switch-Pfeil scalable-Optionen
@@ -3676,6 +3734,8 @@ class Renderer:
                 card       = sp.card
                 swap_mode  = (gs.pending_card_target is not None
                               and gs.pending_card_target.get('mode') == 'swap')
+                flip_mode  = (gs.pending_card_target is not None
+                              and gs.pending_card_target.get('mode') == 'flip_buy')
                 if swap_mode:
                     # Umkehrung: nur einfache sichtbare Optionen MIT Gegenkarte sind wählbar
                     is_swap_target = (card.card_type == CT_OPTION
@@ -3683,6 +3743,14 @@ class Renderer:
                                       and not sp.face_down
                                       and getattr(card, 'gegenkarte_key', None) is not None)
                     affordable = is_swap_target
+                elif flip_mode:
+                    # Flip-Kauf: wählbar sind offene, nicht-passive Optionen, deren
+                    # UMGEDREHTE Kosten (= ihr Produkt) bezahlbar sind. Nur solche
+                    # Karten rotieren beim Hovern.
+                    affordable = gs.flip_target_valid(sp)
+                    if affordable:
+                        flipped_cost = gs._swap_sides(card)[0]
+                        affordable = gs.can_pay(flipped_cost, preview, card=card)
                 elif card.card_type != CT_RESOURCE and not order:
                     affordable = gs.can_pay(gs.effective_inputs(card), preview, card=card)
                     if affordable and getattr(card, 'ganzer_zug', False) and gs.selection:
@@ -3706,11 +3774,12 @@ class Renderer:
                     pygame.draw.rect(self.screen, (60, 200, 120),
                                      (x - 3, y - 3, CARD_W + 6, CARD_H + 6),
                                      3, border_radius=8)
-                if swap_mode and affordable:
+                if (swap_mode or flip_mode) and affordable:
                     pygame.draw.rect(self.screen, (245, 210, 70),
                                      (x - 3, y - 3, CARD_W + 6, CARD_H + 6),
                                      3, border_radius=8)
-                elif (gs.pending_card_target is not None and not swap_mode
+                elif (gs.pending_card_target is not None
+                        and not swap_mode and not flip_mode
                         and not getattr(card, 'divine_option', False)
                         and not sp.face_down
                         and not gs._is_operation_or_ritual(card)
@@ -3833,7 +3902,7 @@ class Renderer:
             gs.pending_dual is not None
             or gs.pending_folge_choice is not None
             or gs.weitere_viewing is not None
-            or gs.unbenutzte_viewing is not None)
+            or gs.archiv_viewing is not None)
         if not _card_overlay_open:
             self.draw_flag_tooltips()
             self.draw_card_hover_preview()
@@ -3882,8 +3951,8 @@ class Renderer:
             return self.draw_folge_choice_overlay(gs)
         if gs.weitere_viewing is not None:
             return self.draw_weitere_viewing(gs)
-        if gs.unbenutzte_viewing is not None:
-            return self.draw_unbenutzte_viewing(gs)
+        if gs.archiv_viewing is not None:
+            return self.draw_archiv_viewing(gs)
         return []
 
     # ── Hauptmenü & Untermenüs ────────────────────────────────────────────────
@@ -3946,16 +4015,64 @@ class Renderer:
             rects.append((rect, lang))
         return rects
 
-    def draw_main_menu(self, hover_idx, hover_lang=None):
+    def _draw_diff_toggle(self, hover_diff, left_x, top_y, btn_w, btn_h, gap,
+                          desc=True, desc_align='left', label=None):
+        """Zeichnet die zwei Kampagnenknöpfe (Beltane | Samhain), die aktive
+        hervorgehoben. Optional darüber ein Label und darunter je eine kurze
+        Beschreibung beider Kampagnen. Gibt [(rect, mode)] zurück."""
+        modes = [(difficulty.EASY, 'diff_beltane_name', 'diff_beltane_desc'),
+                 (difficulty.HARD, 'diff_samhain_name', 'diff_samhain_desc')]
+        cur     = difficulty.get()
+        grp_r   = left_x + 2 * btn_w + gap   # rechter Rand der Knopfgruppe
+
+        if label:
+            lsurf = self.font_small.render(label, True, TEXT_DIM)
+            lx = (grp_r - lsurf.get_width()) if desc_align == 'right' else left_x
+            self.screen.blit(lsurf, (lx, top_y - lsurf.get_height() - 4))
+
+        rects = []
+        for i, (mode, nkey, _dkey) in enumerate(modes):
+            rect = pygame.Rect(left_x + i * (btn_w + gap), top_y, btn_w, btn_h)
+            active = (mode == cur)
+            hov    = (mode == hover_diff)
+            if active:
+                bg, brd, bw = (50, 85, 140), (110, 170, 235), 2
+            elif hov:
+                bg, brd, bw = (100, 95, 115), (165, 155, 185), 2
+            else:
+                bg, brd, bw = (65, 60, 78), (100, 90, 112), 1
+            pygame.draw.rect(self.screen, bg,  rect, border_radius=8)
+            pygame.draw.rect(self.screen, brd, rect, bw, border_radius=8)
+            lbl = self.font_label.render(T(nkey), True, TEXT_LIGHT)
+            self.screen.blit(lbl, (rect.centerx - lbl.get_width() // 2,
+                                   rect.centery - lbl.get_height() // 2))
+            rects.append((rect, mode))
+
+        if desc:
+            dy = top_y + btn_h + 8
+            for mode, nkey, dkey in modes:
+                active = (mode == cur)
+                col = (215, 210, 225) if active else (140, 135, 150)
+                surf = self.font_small.render(f"{T(nkey)} — {T(dkey)}", True, col)
+                dx = (grp_r - surf.get_width()) if desc_align == 'right' else left_x
+                self.screen.blit(surf, (dx, dy))
+                dy += surf.get_height() + 4
+        return rects
+
+    def draw_main_menu(self, hover_idx, hover_lang=None, hover_diff=None):
         self._draw_menu_header(T('menu_title'))
         lang_rects = self._draw_lang_buttons(hover_lang)
+        # Kampagnen-Umschalter oben rechts, unter den Sprachknöpfen.
+        diff_rects = self._draw_diff_toggle(
+            hover_diff, WIDTH - 18 - (2 * 120 + 8), 84, 120, 34, 8,
+            desc=True, desc_align='right', label=T('diff_label'))
         labels  = [T('menu_new_game'), T('menu_load'), T('menu_tutorial'),
                    T('menu_highscores'), T('menu_options'), T('menu_quit')]
         btn_h, gap = 70, 18
         total_h = len(labels) * btn_h + (len(labels) - 1) * gap
         start_y = max(120, (HEIGHT - total_h) // 2 + 10)
         menu_rects = self._draw_menu_buttons(labels, hover_idx, start_y, btn_h=btn_h, gap=gap)
-        return menu_rects, lang_rects
+        return menu_rects, lang_rects, diff_rects
 
     def draw_tutorial_menu(self, hover_idx):
         self._draw_menu_header(T('tut_kap_titel'))
@@ -3966,9 +4083,64 @@ class Renderer:
         start_y = max(130, (HEIGHT - total_h) // 2 + 20)
         return self._draw_menu_buttons(labels, hover_idx, start_y, btn_h=btn_h, gap=gap)
 
+    def draw_campaign_select(self, hover_mode=None):
+        """Einmalige Kampagnen-Auswahl beim ersten 'Neues Spiel'.
+        Titel + Hinweis + zwei Panels (Beltane | Samhain). Gibt [(rect, mode)] zurück."""
+        self.screen.fill(BG_COLOR)
+
+        title = self.font_menu_title.render(T('campaign_choose_title'), True, TEXT_LIGHT)
+        self.screen.blit(title, ((WIDTH - title.get_width()) // 2, 70))
+        hint = self.font_big.render(T('campaign_choose_hint'), True, TEXT_DIM)
+        self.screen.blit(hint, ((WIDTH - hint.get_width()) // 2, 150))
+
+        modes = [(difficulty.EASY, 'diff_beltane_name', 'diff_beltane_desc'),
+                 (difficulty.HARD, 'diff_samhain_name', 'diff_samhain_desc')]
+        cur     = difficulty.get()
+        panel_w, panel_h = 620, 380
+        gap     = 70
+        total_w = 2 * panel_w + gap
+        x0      = (WIDTH - total_w) // 2
+        y0      = 250
+
+        rects = []
+        for i, (mode, nkey, dkey) in enumerate(modes):
+            rect   = pygame.Rect(x0 + i * (panel_w + gap), y0, panel_w, panel_h)
+            active = (mode == cur)
+            hov    = (mode == hover_mode)
+            if hov:
+                bg, brd, bw = (80, 68, 100), (200, 170, 240), 3
+            elif active:
+                bg, brd, bw = (58, 62, 92), (120, 160, 220), 3
+            else:
+                bg, brd, bw = (55, 48, 68), (110, 95, 140), 1
+            pygame.draw.rect(self.screen, bg,  rect, border_radius=14)
+            pygame.draw.rect(self.screen, brd, rect, bw, border_radius=14)
+
+            name = self.font_menu_title.render(T(nkey), True, TEXT_LIGHT)
+            self.screen.blit(name, (rect.centerx - name.get_width() // 2, rect.top + 40))
+
+            pygame.draw.line(self.screen, brd,
+                             (rect.left + 40, rect.top + 130),
+                             (rect.right - 40, rect.top + 130), 1)
+
+            desc_lines = self._wrap_text(T(dkey), self.font_big, panel_w - 80, 6)
+            dy = rect.top + 160
+            for ln in desc_lines:
+                ds = self.font_big.render(ln, True, (225, 218, 232))
+                self.screen.blit(ds, (rect.centerx - ds.get_width() // 2, dy))
+                dy += ds.get_height() + 8
+
+            if active:
+                tag = self.font_label.render('●', True, (120, 200, 255))
+                self.screen.blit(tag, (rect.left + 16, rect.top + 16))
+
+            rects.append((rect, mode))
+        return rects
+
     def draw_options(self, hover_key, res_idx: int, fullscreen: bool):
         """Gibt [(rect, key)] zurück.
-        key-Werte: 'back', 'fullscreen', ('res', idx), ('lang', code)
+        key-Werte: 'back', 'fullscreen', ('res', idx), ('lang', code),
+                   'beltane'/'samhain' (Kampagnen-Umschalter)
         """
         self._draw_menu_header(T('options_title'))
 
@@ -4078,6 +4250,14 @@ class Renderer:
                                   rect.centery - lt.get_height() // 2))
             rects.append((rect, ('lang', lang)))
 
+        # ── Kampagne (Beltane | Samhain) ────────────────────────────────────────
+        section_y += rbtn_h + 44
+        diff_bw = (btn_w - col_gap) // 2
+        # hover_key trägt bei Bedarf den bloßen Modus-String → als hover_diff nutzen.
+        rects.extend(self._draw_diff_toggle(
+            hover_key, x0, section_y, diff_bw, rbtn_h, col_gap,
+            desc=True, desc_align='left', label=T('diff_label')))
+
         # ── Zurück ─────────────────────────────────────────────────────────────
         back_rect = pygame.Rect(x0, HEIGHT - 91, btn_w, 73)
         is_bk_hov = (hover_key == 'back')
@@ -4138,6 +4318,10 @@ class Renderer:
 
     def draw_highscores(self, scores, defeats, hover_key, scroll_offset=0, show_debug=False):
         self._draw_menu_header(T('highscores_title'))
+        # Kampagnen-Kennung: getrennte Bestenlisten je Kampagne.
+        _mode_name = T('diff_beltane_name' if difficulty.is_easy() else 'diff_samhain_name')
+        _camp = self.font_label.render(f"{T('diff_label')}: {_mode_name}", True, TEXT_DIM)
+        self.screen.blit(_camp, ((WIDTH - _camp.get_width()) // 2, 96))
         btn_w    = min(650, WIDTH - 120)
         entry_w  = min(700, WIDTH - 160)
         entry_h  = 60

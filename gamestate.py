@@ -4,10 +4,11 @@ import random
 
 import config
 from config import (
+    WIDTH, HEIGHT,
     CT_OPTION, CT_RESOURCE, CT_GOD, CT_DANGER, CT_CHOICE,
     SLOT_COUNT, SLOT_X, SLOT_Y, SLOT_WISSEN_THRESHOLDS,
     DRAW_X, DRAW_Y, DISC_X, DISC_Y,
-    WEITERE_X, WEITERE_Y, UNBENUTZT_X, UNBENUTZT_Y,
+    WEITERE_X, WEITERE_Y, ARCHIV_X, ARCHIV_Y,
     ANIM_SHIFT, ANIM_TO_DISC, ANIM_FROM_DRAW,
     RES_NAMES, RES_ORDER,
     CARD_W, CARD_H,
@@ -18,6 +19,7 @@ from config import (
 from carddata import (
     BASE_OPTION_DATA, GOD_OPTION_RESOURCES, ALL_DANGER_RESOURCES,
     STATISCHE_GEFAHREN, KOMBI_GROUPS, RESSOURCENGEFAHREN,
+    SPIEGEL_SCHLIFF_BASIS,
 )
 
 
@@ -133,7 +135,7 @@ class GameState:
         self.draw_pile                   = []
         self.discard_pile                = []
         self.weitere_optionen_pile       = []
-        self.unbenutzte_optionen_pile    = []
+        self.archiv_pile    = []
         self.slots                       = [None] * SLOT_COUNT
         self.slot_wissen_thresholds      = list(SLOT_WISSEN_THRESHOLDS)
         self.flying_cards                = []
@@ -149,7 +151,7 @@ class GameState:
         #   {'mode': 'boost'|'swap', 'amount': int}
         self.pending_card_target         = None
         self.weitere_viewing             = None
-        self.unbenutzte_viewing          = None
+        self.archiv_viewing          = None
         self.flying_resources            = []
         self.game_over                   = False
         self.game_over_danger            = None  # welche Ressource hat game_over ausgelöst
@@ -167,6 +169,27 @@ class GameState:
         self.abreise_fail    = None   # None | 'geld' | 'vorrat'
         self._abreise_card_spawned = False  # einmal Abreise-Karte ausgelöst?
         self.abreise_warning_popup = None   # Flavor-Popup-Text (oder None)
+        # ── push(N): automatische Zusatz-Zugbestätigungen ─────────────────────
+        # Eine Karte mit Flag 'push_N' löst nach ihrem Zug N WEITERE Commits aus
+        # (Anzeige „push(N+1)" – das +1 ist der reguläre Push). Während der
+        # Sequenz sind Eingaben gesperrt; auto_push_flush signalisiert der
+        # Hauptschleife einmalig, die Event-Queue zu leeren, damit gepufferte
+        # Leertasten (Doppel-Tipp) nicht nach dem Entsperren durchschlagen.
+        self.auto_push_remaining         = 0
+        self.auto_push_timer             = 0.0
+        self.auto_push_flush             = False
+        self.AUTO_PUSH_INTERVAL          = 0.8
+        # ── Flip-Kauf („Lies die Litanei rückwärts") ──────────────────────────
+        # _flip_cards enthält die id() der Karten, die in DIESEM Zug verdreht
+        # gelesen werden. Die Kartendaten selbst bleiben unangetastet – getauscht
+        # wird ausschließlich beim Auslesen (effective_inputs/-outputs) und beim
+        # Anwenden der Gefahr-Deltas (_apply_danger_mods).
+        self._flip_cards                 = set()
+        self.flip_hover_id               = None   # vom Renderer je Frame gesetzt
+        self.flip_angles                 = {}     # id(sprite) → Winkel in Grad
+        self.flip_return_sp              = None   # rotiert gerade zurück
+        self.flip_return_angle           = 0.0
+        self.FLIP_DURATION               = 0.5
         self.turn_no                     = 1
         self.reshuffle_count             = 0     # Anzahl abgeschlossener Reshuffles
         self.shuffle_state               = 'idle'
@@ -207,7 +230,7 @@ class GameState:
 
         self.push_off_to_discard_rounds  = 1   # nach N Reshuffles gehen Optionen normal auf Unbenutzt
         self.first_reshuffle_done        = False
-        self.runde1_info_sprite          = InfoCardSprite(UNBENUTZT_X, UNBENUTZT_Y)
+        self.runde1_info_sprite          = InfoCardSprite(ARCHIV_X, ARCHIV_Y)
 
         # Gottesoptionen-Level: aktuell angezeigtes Level je Ressource
         self.god_levels  = {r: 1 for r in GOD_OPTION_RESOURCES}
@@ -232,7 +255,7 @@ class GameState:
         # Auf True gesetzt → jeweilige UI-Komponente wird nicht gerendert/geklickt.
         self.tutorial_hide_storage    = False
         self.tutorial_hide_weitere    = False
-        self.tutorial_hide_unbenutzte = False
+        self.tutorial_hide_archiv = False
         self.tutorial_hide_abreise    = False
 
         if tutorial_mode:
@@ -307,6 +330,27 @@ class GameState:
                         if c.name != 'Ein Ritual vorbereiten'
                     ]
                 self.draw_pile = debug_ops + self.draw_pile
+
+            # DEBUG: alle Großoptionen obendrauf – zum Testen des Großkarten-
+            # Segments, ohne sie erst zusammensuchen zu müssen. Ein Blutmond
+            # kommt mit, sonst sind die blutmondgebundenen Großkarten tot.
+            from config import DEBUG_GROSSE_OPTIONEN
+            if DEBUG_GROSSE_OPTIONEN:
+                from carddata import GROSSE_OPTIONEN
+                gross_set = set(GROSSE_OPTIONEN)
+                # Vorhandene Exemplare entfernen, damit keine Dubletten entstehen
+                self.draw_pile = [c for c in self.draw_pile
+                                  if c.name not in gross_set and c.name != 'Blutmond']
+                self.weitere_optionen_pile = [
+                    c for c in self.weitere_optionen_pile
+                    if c.name not in gross_set and c.name != 'Blutmond'
+                ]
+                by_name = {e[0]: e for e in BASE_OPTION_DATA}
+                debug_gross = [make_option_card(by_name[n])
+                               for n in GROSSE_OPTIONEN if n in by_name]
+                if 'Blutmond' in by_name:
+                    debug_gross.insert(0, make_option_card(by_name['Blutmond']))
+                self.draw_pile = debug_gross + self.draw_pile
 
     # Startanzahl Basis-Optionen (ohne Gottesoptionen und Gefahren)
     START_OPTION_COUNT = 28
@@ -444,7 +488,7 @@ class GameState:
 
         # Weitere/Unbenutzte leer halten
         self.weitere_optionen_pile    = []
-        self.unbenutzte_optionen_pile = []
+        self.archiv_pile = []
 
         # Alle Karten landen stets auf dem Ablagestapel (keine Unbenutzte-Pile)
         self.push_off_to_discard_rounds = 9999
@@ -455,7 +499,7 @@ class GameState:
         # Render-Gates
         self.tutorial_hide_storage    = True
         self.tutorial_hide_weitere    = True
-        self.tutorial_hide_unbenutzte = True
+        self.tutorial_hide_archiv = True
         self.tutorial_hide_abreise    = True
 
         def _topt(name, inputs, outputs):
@@ -508,9 +552,9 @@ class GameState:
         self._folge_choices       = []
         self.pending_folge_choice = None
         self.weitere_viewing      = None
-        self.unbenutzte_viewing   = None
+        self.archiv_viewing   = None
         self.weitere_optionen_pile    = []
-        self.unbenutzte_optionen_pile = []
+        self.archiv_pile = []
 
         # Ressourcen für Teil 2 (genug für Speicherslots und Demos)
         self.resources['geld']     = 10
@@ -527,7 +571,7 @@ class GameState:
         # Render-Gates: bleiben verborgen, werden Schritt-für-Schritt aufgedeckt
         self.tutorial_hide_storage    = True
         self.tutorial_hide_weitere    = True
-        self.tutorial_hide_unbenutzte = True
+        self.tutorial_hide_archiv = True
         self.tutorial_hide_abreise    = True
 
         # Karten für freies Spiel (kein Verbrauch von Kultisten!)
@@ -547,6 +591,10 @@ class GameState:
         """Wendet Startressourcen, Startgefahren und Startkarten eines Charakters an."""
         if char.get('id') == 'agent':
             self.push_off_to_discard_rounds = 2
+
+        # Einfache Kampagne (Beltane): Startschutz flach um 1 Runde höher.
+        import difficulty
+        self.push_off_to_discard_rounds += difficulty.start_protection_bonus()
 
         # TESTVERSION: Startressourcen halbieren (aufgerundet, z.B. 5→3, 13→7)
         def _maybe_halve(v):
@@ -638,6 +686,12 @@ class GameState:
         Rabatt wird beim Auflösen ans Kind vererbt (siehe click_choice_half)."""
         tgt = sp.card
         mode = self.pending_card_target['mode']
+        if mode == 'flip_buy':
+            # Eigene Gültigkeitsregeln (s. flip_target_valid) – die Prüfkette
+            # unten passt hier nicht, weil ein Flip-Ziel auch einseitig sein darf.
+            if self.flip_target_valid(sp):
+                self._flip_buy(sp)
+            return
         rabatt_mode = mode in ('egbert_rabatt', 'wiederverwertung_rabatt')
         if tgt.card_type == CT_CHOICE:
             if not rabatt_mode:
@@ -701,11 +755,18 @@ class GameState:
 
     def _apply_lange_hand_click_if_valid(self, sp):
         """Lange-Hand-Schwur auf eine sichtbare, nicht-passive Nicht-Götter-Option
-        (Haupt- ODER Speicherslot) vergeben."""
+        (Haupt- ODER Speicherslot) vergeben.
+
+        Operations- und Ritualstufen sind ausgenommen – dieselbe Regel wie bei
+        Bewährtes Vorgehen / Egbert / Wiederverwertung (_apply_pending_target).
+        Sonst würde eine Operationsstufe zu CT_DANGER: sie liefe nicht mehr über
+        _arrive_normal_landing, der Ritual-Abbruch fiele aus, und die Kette wäre
+        beim ersten ungenutzten Schieben tödlich statt nur verloren."""
         card = sp.card
         if (card.card_type == CT_OPTION
                 and not getattr(card, 'passiv', False)
                 and not getattr(card, 'divine_option', False)
+                and not self._is_operation_or_ritual(card)
                 and not sp.face_down):
             self._apply_lange_hand_click(card)
 
@@ -726,7 +787,153 @@ class GameState:
 
     # ── Animation-Tick ────────────────────────────────────────────────────────
 
+    # ── Flip-Kauf: „Lies die Litanei rückwärts" ──────────────────────────────
+
+    def is_flipped(self, card):
+        return id(card) in self._flip_cards
+
+    @staticmethod
+    def _swap_sides(card):
+        """Die getauschten Seiten – reine Leseoperation, `card` bleibt unberührt."""
+        return list(card.outputs), list(card.inputs)
+
+    def flip_target_valid(self, sp):
+        """Gültiges Ziel für den Flip-Kauf? Die Karte muss eine echte, offene,
+        nicht-passive Option sein. Rituale/Operationen bleiben außen vor, weil
+        ihre Stufenlogik einen verdrehten Kauf nicht kennt."""
+        if sp is None or sp.face_down:
+            return False
+        card = sp.card
+        if card.card_type != CT_OPTION:
+            return False
+        if getattr(card, 'passiv', False) or getattr(card, 'divine_option', False):
+            return False
+        if self._is_operation_or_ritual(card):
+            return False
+        if getattr(card, 'extra', None) == 'flip_buy_once':
+            return False          # nicht sich selbst / keine zweite Litanei
+        return True
+
+    def flip_anim_locked(self):
+        """True, während eine gekaufte Karte zurückrotiert – Eingaben sperren."""
+        return self.flip_return_sp is not None
+
+    def _tick_flip(self, dt):
+        step = 180.0 * (dt / self.FLIP_DURATION)
+
+        # Rückrotation der gekauften Karte: erst zurückdrehen, dann committen
+        # (der Commit lässt sie regulär auf den Ablagestapel fliegen).
+        if self.flip_return_sp is not None:
+            self.flip_return_angle = max(0.0, self.flip_return_angle - step)
+            if self.flip_return_angle <= 0.0:
+                self.flip_angles.pop(id(self.flip_return_sp), None)
+                self.flip_return_sp = None
+                self.commit_turn()
+                self.do_pack_step()
+            return
+
+        # Hover-Rotation: das gehoverte Ziel dreht auf 180°, alles andere zurück.
+        if self.pending_card_target is None or \
+                self.pending_card_target.get('mode') != 'flip_buy':
+            self.flip_angles.clear()
+            self.flip_hover_id = None
+            return
+        for key in list(self.flip_angles):
+            if key != self.flip_hover_id:
+                a = self.flip_angles[key] - step
+                if a <= 0.0:
+                    del self.flip_angles[key]
+                else:
+                    self.flip_angles[key] = a
+        if self.flip_hover_id is not None:
+            a = self.flip_angles.get(self.flip_hover_id, 0.0)
+            self.flip_angles[self.flip_hover_id] = min(180.0, a + step)
+
+    def flip_angle_of(self, sp):
+        if self.flip_return_sp is sp:
+            return self.flip_return_angle
+        return self.flip_angles.get(id(sp), 0.0)
+
+    def _flip_buy(self, sp):
+        """Löst den Flip-Kauf aus: Zielkarte verdreht in die Auswahl legen und
+        die Rückrotation starten. Bezahlt/angewendet wird sie danach über den
+        normalen Commit-Pfad – mit getauschten Seiten und invertierten
+        Gefahr-Deltas, beides nur beim Auslesen."""
+        card = sp.card
+        self._flip_cards.add(id(card))
+        flipped_in, _ = self._swap_sides(card)
+        if not self.can_pay(flipped_in, self.preview_after_selection(), card=card):
+            self._flip_cards.discard(id(card))
+            return False
+        idx = next((i for i, s in enumerate(self.slots) if s is sp), None)
+        if idx is None:
+            self._flip_cards.discard(id(card))
+            return False
+        self.selection.append({'kind': 'slot', 'idx': idx, 'card': card})
+        self._resolve_card_duals(card)
+        self.pending_card_target = None
+        # Zurückdrehen (inputgesperrt), danach schließt _tick_flip den Zug ab.
+        self.flip_return_sp    = sp
+        self.flip_return_angle = self.flip_angles.get(id(sp), 180.0) or 180.0
+        self.auto_push_flush   = True
+        return True
+
+    # ── push(N): Auto-Commit-Sequenz ─────────────────────────────────────────
+
+    def _awaiting_player_input(self):
+        """True, wenn das Spiel gerade auf eine Spielerentscheidung wartet. Die
+        Auto-Push-Sequenz pausiert dann UND gibt die Eingaben frei – sonst
+        könnte eine Folgekarten-Wahl mitten in der Sequenz das Spiel verklemmen."""
+        return (self.pending_dual is not None
+                or self.pending_folge_choice is not None
+                or self.pending_card_target is not None
+                or self.pending_storage_select is not None
+                or self.pending_erleuchtung_discard is not None
+                or self.weitere_viewing is not None
+                or self.archiv_viewing is not None
+                or self.abreise_confirm is not None)
+
+    def auto_push_active(self):
+        """True, solange die Sequenz läuft UND keine Spielereingabe erwartet wird
+        → Eingaben in der Hauptschleife sperren."""
+        return self.auto_push_remaining > 0 and not self._awaiting_player_input()
+
+    def start_auto_push(self, n):
+        """Startet N zusätzliche Zugbestätigungen im Abstand AUTO_PUSH_INTERVAL.
+
+        KASKADENBREMSE: Läuft bereits eine Sequenz, wird NICHT verlängert. Ohne
+        das könnte sich das Spiel aufhängen – ein Schwächeanfall feuert beim
+        Rausschieben, seine Pushes schieben weitere Anfälle raus, die wieder
+        feuern. So terminiert jede Sequenz garantiert; die übrigen Anfälle
+        kommen im nächsten regulären Zug zum Zug."""
+        if n <= 0:
+            return
+        if self.auto_push_remaining > 0:
+            return
+        self.auto_push_remaining = n
+        self.auto_push_timer     = self.AUTO_PUSH_INTERVAL
+        self.auto_push_flush     = True   # Hauptschleife leert die Event-Queue
+
+    def _tick_auto_push(self, dt):
+        if self.auto_push_remaining <= 0:
+            return
+        if self._awaiting_player_input():
+            return                      # wartet auf den Spieler – Uhr steht
+        if self.is_animating() or self.is_shuffling():
+            return                      # erst auslaufen lassen, dann weiter
+        self.auto_push_timer -= dt
+        if self.auto_push_timer > 0.0:
+            return
+        self.auto_push_timer = self.AUTO_PUSH_INTERVAL
+        if self.commit_turn():
+            self.auto_push_remaining -= 1
+            self.do_pack_step()
+        # commit_turn == False → blockiert (z.B. Schützer-Flug); nächster
+        # Intervall-Tick versucht es erneut, remaining bleibt stehen.
+
     def tick(self, dt):
+        self._tick_flip(dt)
+        self._tick_auto_push(dt)
         if self.waechter_heartbeat_t > 0.0:
             self.waechter_heartbeat_t = max(0.0, self.waechter_heartbeat_t - dt)
         if self.kombi_flash_t > 0.0:
@@ -860,9 +1067,9 @@ class GameState:
                         # Slot belegt → auf Ablage
                         sp.discard_on_arrive = sp.card.card_type in (CT_OPTION, CT_DANGER)
                         self.discard_pile.append(sp.card) if sp.discard_on_arrive else None
-                elif getattr(sp, 'unbenutzt_on_arrive', False):
+                elif getattr(sp, 'archiv_on_arrive', False):
                     sp.card.used_this_round = False
-                    self.unbenutzte_optionen_pile.insert(0, sp.card)
+                    self.archiv_pile.insert(0, sp.card)
                 elif getattr(sp, 'to_shuffle_bucket', False):
                     self._shuffle_bucket.append(sp.card)
                 elif sp.discard_on_arrive:
@@ -1001,6 +1208,10 @@ class GameState:
             self._remove_one_card_from_play('beschlagnahmung')
         if getattr(card, 'passiv', False):
             self._apply_danger_mods(card)
+            # Passive Zug-Karten (Schwächeanfall) können nie benutzt werden –
+            # ihre Züge feuern ausschließlich hier, beim Rausschieben.
+            if getattr(card, 'push_extra', 0):
+                self.start_auto_push(card.push_extra)
         self.discard_pile.extend(getattr(sp, 'recyc_resources', []))
         sp.recyc_resources = []
 
@@ -1148,7 +1359,7 @@ class GameState:
             if ritual_gruppe:
                 self._remove_ritual_gruppe(ritual_gruppe)
             sp.discard_on_arrive   = False
-            sp.unbenutzt_on_arrive = False
+            sp.archiv_on_arrive = False
             sp.start_destroy()
             still_flying.append(sp)
         # Option ungenutzt auf Ablage: ungenutzt_danger_mods anwenden
@@ -1238,9 +1449,11 @@ class GameState:
             else:
                 # Beschlagnahmung zahlt – wie die Verdacht-Razzia – via dual_allocs
                 # (Geld/Kontakt); kein Sonderzweig hier nötig.
-                for res, cnt, _ in self.effective_inputs(card):
+                for res, cnt, recov in self.effective_inputs(card):
                     if isinstance(res, tuple):
                         continue  # Dual: via dual_allocs verrechnet
+                    if recov == 'inf':
+                        continue  # ∞-Edukt verbraucht ∞-KARTEN, nicht die Leiste
                     if res == 'verdacht':
                         r[res] = max(0, r.get(res, 0) - cnt)
                     else:
@@ -1259,11 +1472,11 @@ class GameState:
                         if res == 'kultist')
                 if k:
                     r['verdacht'] = r.get('verdacht', 0) + 5 * k
-            # Spiegelschliff: dynamisches Verdacht-Produkt = 25 − bezahltes Geld
+            # Spiegelschliff: dynamisches Verdacht-Produkt = BASIS − bezahltes Geld
             if getattr(entry.get('card'), 'spiegel_schliff_dynamic', False):
                 geld = sum(amt for res, amt in entry.get('dual_allocs', [])
                            if res == 'geld')
-                r['verdacht'] = r.get('verdacht', 0) + (25 - geld)
+                r['verdacht'] = r.get('verdacht', 0) + max(0, SPIEGEL_SCHLIFF_BASIS - geld)
         return r
 
     def can_pay(self, inputs, res_dict, card=None):
@@ -1277,8 +1490,9 @@ class GameState:
         if card is not None and getattr(card, 'verdacht_razzia', False):
             required = razzia_cost(res_dict.get('verdacht', 0), card.danger_level)
             return res_dict.get('geld', 0) + res_dict.get('kontakt', 0) >= required
-        needs = {}
-        for res, count, _ in inputs:
+        needs     = {}
+        inf_needs = {}
+        for res, count, recov in inputs:
             if isinstance(res, tuple):
                 r1, r2 = res
                 # 'nichts' als eine Seite → immer bezahlbar (Spieler kann alles auf nichts setzen)
@@ -1287,7 +1501,19 @@ class GameState:
                 if res_dict.get(r1, 0) + res_dict.get(r2, 0) < count:
                     return False
                 continue
+            if recov == 'inf':
+                # ∞-Edukt wird NICHT aus der Ressourcenleiste bezahlt, sondern
+                # durch Vernichtung wiederkehrender (∞) Ressourcenkarten. Ohne
+                # diesen Zweig prüfte can_pay gegen den falschen Topf und ließ
+                # den Kauf gratis durchgehen (_consume_infinite entfernt nur
+                # „bis zu n" Karten und meldet Fehlmengen nicht zurück).
+                inf_needs[res] = inf_needs.get(res, 0) + count
+                continue
             needs[res] = needs.get(res, 0) + count
+        for res, count in inf_needs.items():
+            verfuegbar = self._count_infinite(res) - self._infinite_reserved(res)
+            if verfuegbar < count:
+                return False
         for res, count in needs.items():
             if res == 'verdacht':
                 continue  # verdacht-Kosten blockieren nie; Abzug wird auf 0 geclampt
@@ -1757,7 +1983,7 @@ class GameState:
     # ── Weitere Optionen ──────────────────────────────────────────────────────
 
     def click_weitere_optionen(self):
-        if self.weitere_viewing is not None or self.unbenutzte_viewing is not None:
+        if self.weitere_viewing is not None or self.archiv_viewing is not None:
             return
         if not self.weitere_optionen_pile:
             return
@@ -1816,62 +2042,110 @@ class GameState:
 
     # ── Unbenutzte Optionen ───────────────────────────────────────────────────
 
-    def click_unbenutzte_optionen(self):
+    def click_archiv(self):
         if self.runde1_info_sprite is not None:
             return
-        if self.weitere_viewing is not None or self.unbenutzte_viewing is not None:
+        if self.weitere_viewing is not None or self.archiv_viewing is not None:
             return
-        if not self.unbenutzte_optionen_pile:
+        if not self.archiv_pile:
             return
         if self.resources.get('kontakt', 0) < 1:
             return
         self.resources['kontakt'] -= 1
-        n     = min(5, len(self.unbenutzte_optionen_pile))
-        cards = [self.unbenutzte_optionen_pile.pop(0) for _ in range(n)]
-        self.unbenutzte_viewing = {'cards': cards, 'phase': 'ablage', 'behalten': set()}
+        n     = min(5, len(self.archiv_pile))
+        cards = [self.archiv_pile.pop(0) for _ in range(n)]
+        # phase 'waehlen': Karte hochholen (oder mit Leertaste aufhören)
+        # phase 'opfer'  : PFLICHT – eine Karte wählen, die sich auflöst
+        self.archiv_viewing = {'cards': cards, 'phase': 'waehlen', 'runde': 0}
 
-    def commit_unbenutzte_viewing(self, chosen):
-        if self.unbenutzte_viewing is None:
+    # Preis je Hochhol-Runde: die erste kostet EINE Karte (Spielerwahl), die
+    # zweite ZWEI (automatisch, weil dann nur noch zwei übrig sind).
+    ARCHIV_OPFER_PRO_RUNDE = (1, 2)
+
+    def _archiv_rest(self):
+        return [c for c in self.archiv_viewing['cards'] if c is not None]
+
+    def _archiv_shatter(self, idx):
+        """Löst die Karte an Position idx sichtbar auf und entfernt sie aus dem
+        Spiel. Der Shatter läuft als fliegendes Sprite an der Overlay-Position –
+        die Karte selbst ist danach endgültig weg (kein Stapel bekommt sie)."""
+        cards = self.archiv_viewing['cards']
+        card  = cards[idx]
+        if card is None:
             return
-        viewing = self.unbenutzte_viewing
+        cards[idx] = None
+        x, y = self._archiv_overlay_pos(idx, len(cards))
+        sp = CardSprite(card, x, y, face_down=False)
+        sp.render_affordable       = False
+        sp.render_highlight_danger = False
+        sp.start_destroy()
+        self.flying_cards.append(sp)
+
+    @staticmethod
+    def _archiv_overlay_pos(idx, n):
+        """Bildschirmposition der idx-ten Overlay-Karte – muss mit
+        renderer.draw_archiv_viewing übereinstimmen, damit der Shatter dort
+        zerspringt, wo die Karte lag."""
+        gap     = 24
+        total_w = n * CARD_W + (n - 1) * gap
+        start_x = (WIDTH - total_w) // 2
+        return start_x + idx * (CARD_W + gap), (HEIGHT - CARD_H) // 2
+
+    def _archiv_finish(self):
+        """Beendet das Archiv-Overlay: was übrig ist, kommt oben zurück."""
+        for c in reversed(self._archiv_rest()):
+            self.archiv_pile.insert(0, c)
+        self.archiv_viewing = None
+
+    def commit_archiv_viewing(self, chosen):
+        if self.archiv_viewing is None:
+            return
+        viewing = self.archiv_viewing
         cards   = viewing['cards']
         phase   = viewing['phase']
-        behalten = viewing.get('behalten', set())
 
-        if phase == 'ablage':
-            if isinstance(chosen, int) and 0 <= chosen < len(cards) and cards[chosen] is not None:
-                c = cards[chosen]
-                if self._schließer_visible():
-                    self.discard_pile.append(c)
-                else:
-                    self.draw_pile.insert(0, c)
-                cards[chosen] = None
-            viewing['phase'] = 'behalten'
+        # ── Pflichtphase: eine Karte muss sich auflösen ───────────────────────
+        if phase == 'opfer':
+            if not isinstance(chosen, int):
+                return            # Leertaste/ESC hilft hier nicht – Pflicht
+            if not (0 <= chosen < len(cards) and cards[chosen] is not None):
+                return
+            self._archiv_shatter(chosen)
+            viewing['phase'] = 'waehlen'
+            if not self._archiv_rest():
+                self._archiv_finish()
             return
 
-        if isinstance(chosen, int):
-            if 0 <= chosen < len(cards) and cards[chosen] is not None:
-                if chosen in behalten:
-                    behalten.discard(chosen)
-                else:
-                    behalten.add(chosen)
-                viewing['behalten'] = behalten
+        # ── Wahlphase: hochholen oder aufhören ────────────────────────────────
+        if not isinstance(chosen, int):
+            self._archiv_finish()          # Leertaste/ESC = fertig
+            return
+        if not (0 <= chosen < len(cards) and cards[chosen] is not None):
             return
 
-        if chosen == 'cancel':
-            behalten = set()
-
-        verbleibend = [(i, c) for i, c in enumerate(cards) if c is not None]
-        oben  = [c for i, c in verbleibend if i in behalten]
-        unten = [c for i, c in verbleibend if i not in behalten]
-        for c in reversed(oben):
-            self.unbenutzte_optionen_pile.insert(0, c)
-        self.unbenutzte_optionen_pile.extend(unten)
-        if oben:
-            pass
+        c = cards[chosen]
+        cards[chosen] = None
+        if self._schließer_visible():
+            self.discard_pile.append(c)
         else:
-            pass
-        self.unbenutzte_viewing = None
+            self.draw_pile.insert(0, c)
+        viewing['runde'] += 1
+
+        # Wie viele Karten kostet diese Runde?
+        r     = viewing['runde']
+        opfer = self.ARCHIV_OPFER_PRO_RUNDE[min(r, len(self.ARCHIV_OPFER_PRO_RUNDE)) - 1]
+        rest  = [i for i, x in enumerate(cards) if x is not None]
+
+        if not rest:
+            self._archiv_finish()          # nichts mehr da → übersprungen
+            return
+        if opfer <= 1:
+            viewing['phase'] = 'opfer'     # Spieler wählt das Opfer
+            return
+        # Ab der zweiten Runde lösen sich ALLE verbliebenen automatisch auf.
+        for i in list(rest):
+            self._archiv_shatter(i)
+        self._archiv_finish()
 
     # ── Zug ausführen ─────────────────────────────────────────────────────────
 
@@ -1910,14 +2184,26 @@ class GameState:
         max(1, aktuelle Kultisten)) und synchronisiert Rabias Live-Rabatt: solange
         Rabia sichtbar liegt, tragen ALLE Gottesoptionen 20% Rabatt (rabatt_20);
         wird Rabia unsichtbar, entfernt der Sync das Flag wieder – auch von
-        Gottesoptionen, die selbst nicht mehr sichtbar sind (Marker rabia_rabatt)."""
+        Gottesoptionen, die selbst nicht mehr sichtbar sind (Marker rabia_rabatt).
+
+        Außerdem: 'Bringe einen Rächer der Götter endgültig zu Fall' löst sich
+        auf, sobald KEIN Rächer in Ketten mehr im Spiel ist. Das lief früher nur
+        an drei Ereignisstellen (Schützer erschöpft, Karte benutzt) – wurde
+        „Lass die Ketten los" ohne sichtbaren Rächer gespielt, entstand die Karte
+        gar nicht erst mit einem Ziel und blieb dauerhaft unbenutzbar im Umlauf
+        hängen. Der Existenz-Check ist an den ohnehin laufenden Durchlauf über
+        alle Stapel gehängt (kein zusätzlicher Scan)."""
         cnt = max(1, self.resources.get('kultist', 0))
         new_inputs = [(('vorrat', 'kultist'), cnt, False)]
         rabia_vis = self._rabia_visible()
+        hat_bringe_karte = False
 
         def _patch(c):
+            nonlocal hat_bringe_karte
             if c is None:
                 return
+            if getattr(c, 'extra', None) == 'bringe_raecher_zu_fall':
+                hat_bringe_karte = True
             if getattr(c, 'raserei_dynamic', False):
                 c.inputs = list(new_inputs)
             if getattr(c, 'divine_option', False):
@@ -1945,8 +2231,11 @@ class GameState:
             _patch(sp.card)
         for c in self.weitere_optionen_pile:
             _patch(c)
-        for c in self.unbenutzte_optionen_pile:
+        for c in self.archiv_pile:
             _patch(c)
+
+        if hat_bringe_karte:
+            self._on_geketteter_raecher_removed()
 
     def morgengrauen_phase(self):
         """True während des Morgengrauen-Zyklus (zweite Phase des Eremiten:
@@ -2029,7 +2318,7 @@ class GameState:
         self.draw_pile             = [c for c in self.draw_pile             if not _is_gruppe(c)]
         self.discard_pile          = [c for c in self.discard_pile          if not _is_gruppe(c)]
         self.weitere_optionen_pile = [c for c in self.weitere_optionen_pile if not _is_gruppe(c)]
-        self.unbenutzte_optionen_pile = [c for c in self.unbenutzte_optionen_pile
+        self.archiv_pile = [c for c in self.archiv_pile
                                          if not _is_gruppe(c)]
         for i, sp2 in enumerate(self.slots):
             if sp2 is not None and _is_gruppe(sp2.card):
@@ -2114,7 +2403,7 @@ class GameState:
         prot_sp.schützer_downgrade_res = downgrade_res
         prot_sp.schützer_phase         = 'to_discard'
         prot_sp.discard_on_arrive      = False
-        prot_sp.unbenutzt_on_arrive    = False
+        prot_sp.archiv_on_arrive    = False
         prot_sp.collapsed              = False
         prot_sp.move_to(DISC_X, DISC_Y, duration=ANIM_TO_DISC * 0.7)
         self.flying_cards.append(prot_sp)
@@ -2176,12 +2465,25 @@ class GameState:
         return False
 
     def _any_geketteter_raecher_exists(self):
-        """True wenn mindestens ein Rächer in Ketten noch irgendwo im Spiel ist."""
+        """True wenn mindestens ein Rächer in Ketten noch irgendwo im Spiel ist.
+
+        Muss WIRKLICH alle Aufenthaltsorte abdecken, weil die Prüfung laufend
+        (jeden Frame, siehe _refresh_dynamic_cards) über die Existenz von
+        'Bringe einen Rächer der Götter endgültig zu Fall' entscheidet:
+          • flying_cards – ein Rächer in Ketten ist als Schützer unterwegs zur
+            Ablage und gehört noch keinem Slot an. Karten, die bereits
+            zerstört/kollabiert sind, zählen NICHT (das sind die gerade
+            entfernten – genau darauf verlassen sich die Aufrufer, die direkt
+            nach start_destroy() prüfen).
+          • _shuffle_bucket – während des Mischens liegen die Karten weder im
+            Zieh- noch im Ablagestapel."""
         def _is(c):
             return getattr(c, 'insert_key', None) == 'raecher_in_ketten'
         if any(_is(c) for c in self.draw_pile):
             return True
         if any(_is(c) for c in self.discard_pile):
+            return True
+        if any(_is(c) for c in self._shuffle_bucket):
             return True
         for sp in self.slots:
             if sp is not None and _is(sp.card) and not sp.destroying:
@@ -2189,9 +2491,12 @@ class GameState:
         for sp in self.storage_slots:
             if sp is not None and _is(sp.card):
                 return True
+        for sp in self.flying_cards:
+            if _is(sp.card) and not sp.destroying and not sp.collapsed:
+                return True
         if any(_is(c) for c in self.weitere_optionen_pile):
             return True
-        if any(_is(c) for c in self.unbenutzte_optionen_pile):
+        if any(_is(c) for c in self.archiv_pile):
             return True
         return False
 
@@ -2208,11 +2513,11 @@ class GameState:
         before = sum(1 for c in self.draw_pile if _is(c))
         before += sum(1 for c in self.discard_pile if _is(c))
         before += sum(1 for c in self.weitere_optionen_pile if _is(c))
-        before += sum(1 for c in self.unbenutzte_optionen_pile if _is(c))
+        before += sum(1 for c in self.archiv_pile if _is(c))
         self.draw_pile                = [c for c in self.draw_pile                if not _is(c)]
         self.discard_pile             = [c for c in self.discard_pile             if not _is(c)]
         self.weitere_optionen_pile    = [c for c in self.weitere_optionen_pile    if not _is(c)]
-        self.unbenutzte_optionen_pile = [c for c in self.unbenutzte_optionen_pile if not _is(c)]
+        self.archiv_pile = [c for c in self.archiv_pile if not _is(c)]
         for i, sp in enumerate(self.slots):
             if sp is not None and _is(sp.card):
                 before += 1
@@ -2360,6 +2665,11 @@ class GameState:
         """Liefert die Edukt-Liste, wie sie aktuell wirken soll – live unter
         Einfluss sichtbarer Freundschaften (Rabia/Verdacht-Gott) und
         dynamischer Sonderkosten (Gustav 80% Verdacht, Knochenverwertung)."""
+        if self.is_flipped(card):
+            # Flip-Kauf: das Produkt der Karte ist jetzt ihr Preis. Bewusst OHNE
+            # die übrigen Live-Modifikatoren – der verdrehte Kauf ist ein
+            # Ausnahmefall, kein regulärer Handel.
+            return self._swap_sides(card)[0]
         if getattr(card, 'gustav_dynamic', False):
             cur = self.resources.get('verdacht', 0)
             cost = kfm_round(cur * 0.9)
@@ -2407,6 +2717,9 @@ class GameState:
     def effective_outputs(self, card):
         """Liefert die Produkt-Liste live unter Einfluss sichtbarer
         Freundschaften (Joshua, Rabia auf Gottesoptionen)."""
+        if self.is_flipped(card):
+            # Flip-Kauf: das Edukt der Karte ist jetzt ihr Ertrag.
+            return self._swap_sides(card)[1]
         outputs = list(card.outputs)
         if getattr(card, 'raeterepublik_dynamic', False):
             # Kultisten-Beute nur, solange die Beschlagnahmung noch ein ∞-Ziel hat
@@ -2702,6 +3015,9 @@ class GameState:
             self.discard_pile.extend(leftover)
 
         self.selection = []
+        # Flip-Markierungen gelten nur für den Zug, in dem umgedreht wurde –
+        # sonst bliebe eine Karte mit disposition KEEP dauerhaft verdreht.
+        self._flip_cards.clear()
         self.turn_no  += 1
 
         delay = ANIM_TO_DISC * 0.5 if used_indices else 0.0
@@ -2788,9 +3104,9 @@ class GameState:
         self.weitere_optionen_pile = [c for c in self.weitere_optionen_pile if not _is_match(c)]
         n_removed += before - len(self.weitere_optionen_pile)
 
-        before = len(self.unbenutzte_optionen_pile)
-        self.unbenutzte_optionen_pile = [c for c in self.unbenutzte_optionen_pile if not _is_match(c)]
-        n_removed += before - len(self.unbenutzte_optionen_pile)
+        before = len(self.archiv_pile)
+        self.archiv_pile = [c for c in self.archiv_pile if not _is_match(c)]
+        n_removed += before - len(self.archiv_pile)
 
         for i, sp in enumerate(self.slots):
             if sp is not None and _is_match(sp.card):
@@ -2911,6 +3227,13 @@ class GameState:
         card.effekt_bei_ablage = getattr(new_card, 'effekt_bei_ablage', False)
         card.disposition = getattr(new_card, 'disposition', DISP_KEEP)
         card.gegenkarte_key = getattr(new_card, 'gegenkarte_key', None)
+        # ritual_gruppe MUSS mitgezogen werden (i.d.R. auf None): sonst behält das
+        # fertige Ergebnis die Gruppe seiner Ritualkette. „Der Wächter steht" bliebe
+        # dann Gruppe 'waechter', „Lass die Ketten los" Gruppe 'ketten' – und ein
+        # zweiter, abgebrochener Anlauf desselben Rituals (es gibt 2 Kopien von
+        # „Ein Ritual vorbereiten") würde das bereits fertige Ergebnis per
+        # _remove_ritual_gruppe mitlöschen, auch aus dem Speicherslot.
+        card.ritual_gruppe = getattr(new_card, 'ritual_gruppe', None)
         # Karten-spezifische Erzeugungs-Effekte (z.B. Morgengrauen → Raserei laden)
         self._fire_card_creation_effects(card)
 
@@ -3066,8 +3389,10 @@ class GameState:
             # Dual-Zahlung abgewickelt – hier ist nichts mehr abzuziehen.
             return recyc_cards
 
-        # Spiegelschliff: Verdacht = 25 − bezahltes Geld (Dual geld/nichts).
-        # Bezahltes Geld steckt in dual_allocs; nichts-Anteile produzieren Verdacht.
+        # Spiegelschliff: Verdacht = SPIEGEL_SCHLIFF_BASIS − bezahltes Geld
+        # (Dual geld/nichts). Bezahltes Geld steckt in dual_allocs; nichts-Anteile
+        # produzieren Verdacht. Basis == Dual-Menge des Edukts, damit volle
+        # Geldzahlung den Verdacht auf 0 drückt (siehe carddata).
         if getattr(card, 'spiegel_schliff_dynamic', False):
             geld_gezahlt = 0
             for entry in self.selection:
@@ -3076,7 +3401,7 @@ class GameState:
                 for res, amt in entry.get('dual_allocs', []):
                     if res == 'geld':
                         geld_gezahlt += amt
-            verdacht_gain = 25 - geld_gezahlt
+            verdacht_gain = SPIEGEL_SCHLIFF_BASIS - geld_gezahlt
             if verdacht_gain > 0:
                 self.resources['verdacht'] = self.resources.get('verdacht', 0) + verdacht_gain
 
@@ -3156,6 +3481,21 @@ class GameState:
             # Egal aus welchem Slot: Spieler wählt eine beliebige sichtbare,
             # nicht-passive Option, die 20% Rabatt erhält.
             self.pending_card_target = {'mode': 'egbert_rabatt'}
+        elif card.extra == 'flip_buy_once':
+            # Lies die Litanei rückwärts: Spieler dreht EINE fremde Option um
+            # und kauft sie in dieser Richtung. Kartendaten bleiben unberührt –
+            # der Tausch passiert nur bei der Auswertung (s. _flip_buy_resolve).
+            self.pending_card_target = {'mode': 'flip_buy'}
+        elif card.extra == 'startet_abreise':
+            # Lebenswerk: löst die Abreise bedingungslos aus – can_start_abreise()
+            # wird bewusst NICHT geprüft, sonst könnte ausgerechnet der Zustand
+            # nach der teuersten Karte des Spiels das Packen verhindern.
+            if self.abreise_mode is None:
+                self.abreise_mode  = 'packing'
+                self.abreise_step  = 0
+                self.abreise_score = 0
+                self.abreise_fail  = None
+
         elif card.extra == 'wissen_floor_20':
             old_w = self.resources.get('wissen', 0)
             new_w = max(old_w, 20)
@@ -3212,6 +3552,12 @@ class GameState:
                 # Eine GENUTZTE (abgewendete) Gefahr verstärkt sich NICHT mehr
                 # – Upgrades passieren nur noch beim Schieben oder Reshuffle.
 
+        # push(N): N zusätzliche Zugbestätigungen nach diesem Zug. Bewusst NACH
+        # der extra-Kette und als eigenständiges if – push_extra ist ein Flag,
+        # kein extra-Wert, und muss zusätzlich zu jedem extra feuern können.
+        if getattr(card, 'push_extra', 0):
+            self.start_auto_push(card.push_extra)
+
         # Folgekarten: ('wahl', …) sammelt fürs Overlay; sonst direkt platzieren.
         # Neu: ('entfernt', key) entfernt Karte aus dem Spiel; ('wird_zu', key)
         # verwandelt diese Karte in eine andere (in-place Replace).
@@ -3264,7 +3610,27 @@ class GameState:
         """Wendet danger_mods der Karte an. Wird beim Aktivieren nicht-passiver
         Karten und beim push-off-Zerstören passiver Karten aufgerufen."""
         raw_danger_mods = [] if getattr(card, 'mond_danger', False) else getattr(card, 'danger_mods', [])
+        if self.is_flipped(card):
+            raw_danger_mods = self._invert_danger_mods(raw_danger_mods)
         self._apply_danger_mod_list(raw_danger_mods)
+
+    @staticmethod
+    def _invert_danger_mods(mods):
+        """Kehrt die Vorzeichen von (res, delta)-Gefahrmods um – für den
+        Flip-Kauf. Ohne das behielte eine umgedrehte Senke ihren Vorteil,
+        während ihre Kosten wegfallen (z.B. „Streue Salz auf die Schwelle"
+        → 30 Vorrat geschenkt UND Gefahrsenkung obendrauf).
+
+        Nur reine Deltas sind invertierbar. Verb-Formen (GefahrSetze,
+        GefahrHoch) haben keine sinnvolle Umkehrung und bleiben unverändert."""
+        out = []
+        for entry in mods or []:
+            if (isinstance(entry, tuple) and len(entry) == 2
+                    and isinstance(entry[1], int)):
+                out.append((entry[0], -entry[1]))
+            else:
+                out.append(entry)
+        return out
 
     # ── Gefahr-Upgrade (einheitlich) ──────────────────────────────────────────
 
@@ -3427,17 +3793,47 @@ class GameState:
         else:
             pass
 
+    @staticmethod
+    def _is_infinite_res_card(c, res):
+        return (c.card_type == CT_RESOURCE
+                and getattr(c, 'infinite', False)
+                and c.resource == res)
+
+    def _count_infinite(self, res):
+        """Zahl der wiederkehrenden (∞) Ressourcenkarten des Typs `res`, die für
+        ein ∞-Edukt verfügbar sind. Durchsucht GENAU dieselben Orte wie
+        _consume_infinite (Slots, Ablage-, Ziehstapel) – beide müssen synchron
+        bleiben, sonst prüft can_pay gegen einen anderen Topf als bezahlt wird."""
+        n = sum(1 for sp in self.slots
+                if sp is not None and self._is_infinite_res_card(sp.card, res))
+        n += sum(1 for c in self.discard_pile if self._is_infinite_res_card(c, res))
+        n += sum(1 for c in self.draw_pile    if self._is_infinite_res_card(c, res))
+        return n
+
+    def _infinite_reserved(self, res):
+        """∞-Karten des Typs `res`, die bereits von der laufenden Auswahl gebunden
+        sind. Verhindert, dass zwei Karten im selben Zug dieselbe ∞-Karte
+        verplanen (can_pay prüft je Karte einzeln)."""
+        total = 0
+        for entry in self.selection:
+            card = entry.get('card')
+            if card is None or card.card_type == CT_RESOURCE:
+                continue
+            for r, cnt, recov in self.effective_inputs(card):
+                if recov == 'inf' and r == res:
+                    total += cnt
+        return total
+
     def _consume_infinite(self, res, n):
         """∞-Edukt: entfernt bis zu `n` wiederkehrende (∞) Ressourcenkarten des
         Typs `res` aus Slots (mit Animation), Ablage- und Ziehstapel. Sucht nur
-        ∞-Ressourcenkarten. Gibt die Zahl tatsächlich entfernter Karten zurück."""
+        ∞-Ressourcenkarten. Gibt die Zahl tatsächlich entfernter Karten zurück.
+        Die Deckung ist vorab durch can_pay/_count_infinite garantiert."""
         if n <= 0:
             return 0
 
         def _is_target(c):
-            return (c.card_type == CT_RESOURCE
-                    and getattr(c, 'infinite', False)
-                    and c.resource == res)
+            return self._is_infinite_res_card(c, res)
 
         removed = 0
         # Slots zuerst (mit Zerstör-Animation)
@@ -3784,17 +4180,17 @@ class GameState:
                 and (not self.first_reshuffle_done or used or _consumed)):
             sp.move_to(DISC_X, DISC_Y, duration=ANIM_TO_DISC, delay=delay)
             sp.discard_on_arrive  = True
-            sp.unbenutzt_on_arrive = False
+            sp.archiv_on_arrive = False
         elif _routable and not eff_umlauf:
             if getattr(sp.card, 'scalable', False) and sp.card.original_uses >= 2:
                 # Ungenutzte scalable-Karte (n≥2) → Ablage, damit n um 1 sinkt
                 # (_arrive_normal_landing → _scalable_on_discard). n==1 → Unbenutzt.
                 sp.move_to(DISC_X, DISC_Y, duration=ANIM_TO_DISC, delay=delay)
                 sp.discard_on_arrive   = True
-                sp.unbenutzt_on_arrive = False
+                sp.archiv_on_arrive = False
             else:
-                sp.move_to(UNBENUTZT_X, UNBENUTZT_Y, duration=ANIM_TO_DISC, delay=delay)
-                sp.unbenutzt_on_arrive = True
+                sp.move_to(ARCHIV_X, ARCHIV_Y, duration=ANIM_TO_DISC, delay=delay)
+                sp.archiv_on_arrive = True
                 sp.discard_on_arrive   = False
         else:
             sp.move_to(DISC_X, DISC_Y, duration=ANIM_TO_DISC, delay=delay)

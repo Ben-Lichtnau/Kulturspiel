@@ -96,7 +96,7 @@ DISC_X, DISC_Y = 1438, LOWER_ROW_Y
 
 # Weitere / Unbenutzte piles one gap to the right
 WEITERE_X, WEITERE_Y     = 1676, UPPER_ROW_Y
-UNBENUTZT_X, UNBENUTZT_Y = 1676, LOWER_ROW_Y
+ARCHIV_X, ARCHIV_Y = 1676, LOWER_ROW_Y
 
 # Upper slots go LEFT from Nachziehstapel; lower go RIGHT back toward Ablagestapel
 SLOT_X = [
@@ -139,7 +139,7 @@ ABREISE_BTN_H = 58
 # ─────────────────────────────────────────────────────────────────────────────
 # Speicherslots (zwei, waagerecht, unter Ablage und Unbenutzte)
 # ─────────────────────────────────────────────────────────────────────────────
-STORE_X = [DISC_X, UNBENUTZT_X]          # [1438, 1676]
+STORE_X = [DISC_X, ARCHIV_X]          # [1438, 1676]
 STORE_Y  = LOWER_ROW_Y + CARD_H + 25     # 668  (25px gap below lower row)
 STORE_COSTS = [5, 10]                     # Aktivierungskosten (temporäres Geld) Slot 0 bzw. 1
 
@@ -159,9 +159,13 @@ CT_CHOICE   = 'choice'   # TESTVERSION: bündelt ein Optionspaar (Wahl 1 von 2)
 # ------------------------------------------------------- Debug
 # Auf eine Charakter-ID setzen (z.B. 'spekulant') um den Auswahlscreen
 # zu überspringen. None = normaler Auswahlscreen. DEBUG = DEBUG
-DEBUG_CHARAKTER = 'None'
+DEBUG_CHARAKTER = 'debug'
 # True → alle Operationskarten oben auf den Startstapel + Stufe-1-Ops bleibt_im_umlauf
 DEBUG_ALLE_OPERATIONEN = False
+# True → alle Karten aus carddata.GROSSE_OPTIONEN oben auf den Startstapel,
+# dazu ein Blutmond (sonst wären die 6 blutmondgebundenen Großkarten tot).
+# Dubletten werden vorher aus Zieh- und Weitere-Stapel entfernt.
+DEBUG_GROSSE_OPTIONEN = True
 # True → "[DEBUG] Highscores modifizieren"-Knopf im Highscore-Screen sichtbar
 DEBUG_HIGHSCORE_EDITOR = True
 
@@ -180,5 +184,6 @@ import sys as _sys
 if getattr(_sys, 'frozen', False):
     DEBUG_CHARAKTER        = 'None'
     DEBUG_ALLE_OPERATIONEN = False
+    DEBUG_GROSSE_OPTIONEN  = False
     DEBUG_HIGHSCORE_EDITOR = False
     TESTVERSION            = False

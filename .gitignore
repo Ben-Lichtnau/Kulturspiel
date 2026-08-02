@@ -25,6 +25,12 @@ _dev/*.pdf
 _dev/*.png
 _dev/probe_out.txt
 
+# ─── Persönliche Notizen & Einstellungen (nicht veröffentlichen) ──────────
+# prompts.txt enthält unveröffentlichte Designpläne, memory/ die Projektnotizen.
+.claude/settings.local.json
+memory/
+prompts.txt
+
 # ─── OS / editor cruft ────────────────────────────────────────────────────
 .DS_Store
 Thumbs.db

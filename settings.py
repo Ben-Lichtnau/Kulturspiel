@@ -11,6 +11,7 @@ _defaults = {
     'resolution_idx': 0,   # Index in config.RESOLUTIONS
     'fullscreen':     False,
     'language':       'DE',  # Sprache: 'DE' | 'EN' | 'ES'
+    'difficulty':     'samhain',  # Kampagne: 'beltane' (einfach) | 'samhain' (schwer, Original)
 }
 _data: dict = {}
 

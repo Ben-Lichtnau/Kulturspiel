@@ -113,19 +113,26 @@ DISP_VERGAENGLICH = 'vergänglich'   # zerstört nur ungenutzt (überlebt Benutz
 
 
 def disposition_from_flags(flags):
-    """Leitet die disposition aus den Flag-Tokens ab. Reihenfolge =
-    bisherige tick-Priorität; die drei Tokens sind in der Praxis disjunkt.
+    """Leitet die disposition aus den Flag-Tokens ab.
     Token-Name == Disposition-Wort (einheitlich), plus zwei Sonderfälle:
       'einmalig'    → DISP_EINMALIG      (immer bei Ablage)
       'abnutzung'   → DISP_ABNUTZUNG     (nur bei Benutzung)
       'vergänglich' → DISP_VERGAENGLICH  (nur ungenutzt)
       'operation'   → DISP_ABNUTZUNG     (Operationsstufe verbraucht bei Nutzung)
       'ritual'      → DISP_ABNUTZUNG     (impliziert Verbrauch-bei-Nutzung;
-                      ungenutzt feuert separat der Ritual-Abbruch in gamestate)."""
+                      ungenutzt feuert separat der Ritual-Abbruch in gamestate).
+
+    Reihenfolge: 'vergänglich' steht VOR 'operation'/'ritual', weil es deren
+    genaues Gegenteil ist (überlebt Benutzung, vergeht nur ungenutzt) – es ist
+    also ein expliziter Override, keine Kollision. 'operation'/'ritual' liefern
+    nur den Standardfall ABNUTZUNG. Ohne diese Reihenfolge wäre „Wir kopieren
+    und verbreiten" (operation + vergänglich) in ihr Gegenteil verkehrt: bei
+    Benutzung zerstört, ungenutzt überlebend – und ihr Objekt-der-Durchsuchungen-
+    Effekt (siehe _arrive_destroyed_effects) hätte nie feuern können."""
+    if 'vergänglich' in flags: return DISP_VERGAENGLICH
     if 'operation'   in flags: return DISP_ABNUTZUNG
     if 'abnutzung'   in flags: return DISP_ABNUTZUNG
     if 'ritual'      in flags: return DISP_ABNUTZUNG
-    if 'vergänglich' in flags: return DISP_VERGAENGLICH
     if 'einmalig'    in flags: return DISP_EINMALIG
     return DISP_KEEP
 
@@ -260,10 +267,14 @@ FLAG_DISPLAY = [
              "Es wird schwarz um mich. Nur ein spezielles Pulver kann mich "
              "jetzt retten.",
              _attr('erblindung')),
-    FlagSpec('ganzer_zug', "GANZER ZUG", (210, 160, 90), (160, 100, 20),
-             "Benutzen verbraucht den ganzen Zug – nicht kombinierbar mit "
-             "anderen Karten.",
-             _attr('ganzer_zug')),
+    # „m Zug/Züge": ein Chip für beides – den verbrauchten Zug UND die
+    # automatischen Zusatzbestätigungen. Label und Tooltip sind parametrisch
+    # (Zahl der Karte), deshalb baut der Renderer diesen Chip selbst; hier steht
+    # nur die Farbe. Siehe renderer.draw_card / _flag_tooltip_text.
+    FlagSpec('zuege', "ZUG", (210, 160, 90), (160, 100, 20),
+             "Diese Karte verbraucht Züge – nicht kombinierbar mit anderen "
+             "Karten.",
+             lambda c: False),
     FlagSpec('schließer', "SCHLIESS.", (190, 210, 230), (80, 110, 150),
              "Dieser Stapel war nur für dich bestimmt. Ich gehe jetzt und "
              "schließe ihn.",
@@ -403,6 +414,28 @@ class Card:
         # Spielwirkung: gamestate.py. Vollständige Liste: SIMPLE_FLAG_ATTRS.
         for _f in SIMPLE_FLAG_ATTRS:
             setattr(self, _f, _f in self.flags)
+        # ── zuege: wie viele ZÜGE diese Karte kostet ──────────────────────────
+        # Eine einzige Zahl beschreibt beides, was früher zwei Flags waren:
+        #   'ganzer_zug'  → zuege = 1  (verbraucht den laufenden Zug, nicht
+        #                               kombinierbar – das ist die Wirkung)
+        #   'zuege_M'     → zuege = M  (der laufende Zug PLUS M−1 automatische
+        #                               Zugbestätigungen danach)
+        # Anzeige ist entsprechend „1 Zug" / „M Züge" – ein Chip statt zweier.
+        # ganzer_zug bleibt als internes Attribut die Verhaltensquelle (Auswahl-
+        # sperre in gamestate/renderer), zuege ist die Zahl darüber.
+        # Parametrisch, deshalb kein Eintrag in SIMPLE_FLAG_ATTRS.
+        self.zuege = 1 if self.ganzer_zug else 0
+        for _f in self.flags:
+            if isinstance(_f, str) and _f.startswith('zuege_'):
+                try:
+                    self.zuege = max(self.zuege, int(_f[len('zuege_'):]))
+                except ValueError:
+                    pass
+        if self.zuege >= 1:
+            self.ganzer_zug = True          # jede Zug-Karte blockiert Kombis
+        # push_extra: die AUTOMATISCHEN Zusatzbestätigungen (zuege ohne den
+        # eigenen Zug). gamestate liest nur dies.
+        self.push_extra = max(0, self.zuege - 1)
         # disposition: kanonisches „Was passiert beim Erreichen der Ablage?".
         # Aus den (Alt-)Flag-Tokens abgeleitet; make_resource_card überschreibt.
         self.disposition = disposition_from_flags(self.flags)

@@ -65,7 +65,7 @@ class CardSprite:
         self.discard_on_arrive    = False   # bei Ankunft: Card in Ablagestapel legen
         self.danger_pushed        = False   # geschobene Gefahr (Upgrade/Tod-Check)
         self.collapsed            = False   # bei Ankunft verwerfen (Gefahr-Collapse)
-        self.unbenutzt_on_arrive  = False   # bei Ankunft: Card in Unbenutzte-Stapel
+        self.archiv_on_arrive  = False   # bei Ankunft: Card in Unbenutzte-Stapel
         self.storage_on_arrive    = None    # int 0|1: bei Ankunft in Speicherslot ablegen
         self.restore_to_slot      = None    # int: bei Ankunft zurück in Slot idx legen
 

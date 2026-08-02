@@ -20,6 +20,7 @@ except Exception:
         pass
 
 import settings
+import difficulty
 from config import (WIDTH, HEIGHT, FPS, CT_DANGER, CT_CHOICE, DEBUG_CHARAKTER, BG_COLOR, RESOLUTIONS,
                     DEBUG_HIGHSCORE_EDITOR)
 from carddata import CHARACTERS
@@ -114,10 +115,19 @@ class DisplayManager:
 # ── Pfade ─────────────────────────────────────────────────────────────────────
 
 _DIR             = user_data_dir()
-HIGHSCORES_FILE  = os.path.join(_DIR, 'highscores.txt')
-DEFEATS_FILE     = os.path.join(_DIR, 'defeats.txt')
 SEEN_POPUPS_FILE = os.path.join(_DIR, 'seen_popups.txt')
 SAVES_DIR        = os.path.join(_DIR, 'saves')
+
+# Highscores/Niederlagen werden je Kampagne getrennt abgelegt. Samhain (das
+# Original) behält die bestehenden Dateinamen, damit alte Bestwerte erhalten
+# bleiben; Beltane bekommt eigene Dateien.
+def _highscores_file():
+    suffix = '' if difficulty.get() == difficulty.HARD else '_beltane'
+    return os.path.join(_DIR, f'highscores{suffix}.txt')
+
+def _defeats_file():
+    suffix = '' if difficulty.get() == difficulty.HARD else '_beltane'
+    return os.path.join(_DIR, f'defeats{suffix}.txt')
 
 
 # ── Highscore-I/O ─────────────────────────────────────────────────────────────
@@ -135,9 +145,10 @@ def _hs_sign(payload):
 
 def load_highscores():
     scores = []
-    if not os.path.exists(HIGHSCORES_FILE):
+    path = _highscores_file()
+    if not os.path.exists(path):
         return scores
-    with open(HIGHSCORES_FILE, encoding='utf-8') as f:
+    with open(path, encoding='utf-8') as f:
         for line in f:
             line = line.strip()
             if not line:
@@ -158,13 +169,13 @@ def load_highscores():
 def save_highscore(score, char_name):
     date_str = datetime.date.today().strftime('%d/%m/%Y')
     payload  = f"{score}|{char_name}|{date_str}"
-    with open(HIGHSCORES_FILE, 'a', encoding='utf-8') as f:
+    with open(_highscores_file(), 'a', encoding='utf-8') as f:
         f.write(f"{payload}|{_hs_sign(payload)}\n")
 
 
 def save_all_highscores(scores):
     """Überschreibt die Highscore-Datei vollständig (für den Debug-Editor)."""
-    with open(HIGHSCORES_FILE, 'w', encoding='utf-8') as f:
+    with open(_highscores_file(), 'w', encoding='utf-8') as f:
         for score, char_name, date_str in scores:
             payload = f"{score}|{char_name}|{date_str}"
             f.write(f"{payload}|{_hs_sign(payload)}\n")
@@ -173,9 +184,10 @@ def save_all_highscores(scores):
 def load_defeats():
     """Lädt Niederlagen-Einträge: [(char_name, date_str, danger_name, danger_level, danger_count, round_num)]"""
     defeats = []
-    if not os.path.exists(DEFEATS_FILE):
+    path = _defeats_file()
+    if not os.path.exists(path):
         return defeats
-    with open(DEFEATS_FILE, encoding='utf-8') as f:
+    with open(path, encoding='utf-8') as f:
         for line in f:
             line = line.strip()
             if not line:
@@ -205,7 +217,7 @@ def load_defeats():
 def save_defeat(char_name, danger_name, danger_level, danger_count, round_num):
     date_str = datetime.date.today().strftime('%d/%m/%Y')
     payload  = f"{char_name}|{date_str}|{danger_name}|{danger_level}|{danger_count}|{round_num}"
-    with open(DEFEATS_FILE, 'a', encoding='utf-8') as f:
+    with open(_defeats_file(), 'a', encoding='utf-8') as f:
         f.write(f"{payload}|{_hs_sign(payload)}\n")
 
 
@@ -311,16 +323,19 @@ def run_main_menu(dm, clock, renderer):
     """Gibt 'start'|'load'|'tutorial'|'highscores'|'options'|'quit' zurück."""
     hover_idx  = None
     hover_lang = None
+    hover_diff = None
     actions    = ['start', 'load', 'tutorial', 'highscores', 'options', 'quit']
     while True:
         dt        = clock.tick(FPS) / 1000.0
         renderer.cs_background_tick(dt)
         mx, my    = dm.get_mouse()
-        btn_rects, lang_rects = renderer.draw_main_menu(hover_idx, hover_lang)
+        btn_rects, lang_rects, diff_rects = renderer.draw_main_menu(
+            hover_idx, hover_lang, hover_diff)
         dm.flip()
 
         hover_idx  = None
         hover_lang = None
+        hover_diff = None
         for rect, idx in btn_rects:
             if rect.collidepoint(mx, my):
                 hover_idx = idx
@@ -328,6 +343,10 @@ def run_main_menu(dm, clock, renderer):
         for rect, lang in lang_rects:
             if rect.collidepoint(mx, my):
                 hover_lang = lang
+                break
+        for rect, mode in diff_rects:
+            if rect.collidepoint(mx, my):
+                hover_diff = mode
                 break
 
         for event in pygame.event.get():
@@ -337,15 +356,52 @@ def run_main_menu(dm, clock, renderer):
                 dm.toggle_fullscreen()
                 renderer.set_display_info(*dm.get_display_info())
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-                # Sprachknöpfe zuerst prüfen
+                # Sprach- und Kampagnenknöpfe zuerst prüfen
                 for rect, lang in lang_rects:
                     if rect.collidepoint(mx, my):
                         settings.set('language', lang)
                         break
                 else:
-                    for rect, idx in btn_rects:
+                    for rect, mode in diff_rects:
                         if rect.collidepoint(mx, my):
-                            return actions[idx]
+                            difficulty.set(mode)
+                            break
+                    else:
+                        for rect, idx in btn_rects:
+                            if rect.collidepoint(mx, my):
+                                return actions[idx]
+
+
+def run_campaign_select(dm, clock, renderer):
+    """Einmalige Kampagnen-Auswahl beim ersten 'Neues Spiel'. Setzt die gewählte
+    Kampagne und gibt sie zurück; None bei ESC (Abbruch zurück ins Menü)."""
+    hover_mode = None
+    while True:
+        clock.tick(FPS)
+        mx, my = dm.get_mouse()
+        rects  = renderer.draw_campaign_select(hover_mode)
+        dm.flip()
+
+        hover_mode = None
+        for rect, mode in rects:
+            if rect.collidepoint(mx, my):
+                hover_mode = mode
+                break
+
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                pygame.quit(); sys.exit()
+            elif event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_ESCAPE:
+                    return None
+                elif event.key == pygame.K_F11:
+                    dm.toggle_fullscreen()
+                    renderer.set_display_info(*dm.get_display_info())
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                for rect, mode in rects:
+                    if rect.collidepoint(mx, my):
+                        difficulty.set(mode)
+                        return mode
 
 
 _CHAPTER_STEPS = [0, 14, 32, 36, 40]
@@ -503,10 +559,10 @@ def run_tutorial_einfuehrung(dm, clock, renderer, start_step=0):
                     continue
 
                 # Unbenutzte-Viewing-Overlay
-                if gs.unbenutzte_viewing is not None:
+                if gs.archiv_viewing is not None:
                     for rect, idx in (modal_rects or []):
                         if rect and rect.collidepoint(mx, my):
-                            gs.commit_unbenutzte_viewing(idx)
+                            gs.commit_archiv_viewing(idx)
                             break
                     continue
 
@@ -534,10 +590,10 @@ def run_tutorial_einfuehrung(dm, clock, renderer, start_step=0):
                         and tut.allows_action('click')):
                     gs.click_weitere_optionen()
                     continue
-                if (renderer.unbenutzte_rect
-                        and renderer.unbenutzte_rect.collidepoint(mx, my)
+                if (renderer.archiv_rect
+                        and renderer.archiv_rect.collidepoint(mx, my)
                         and tut.allows_action('click')):
-                    gs.click_unbenutzte_optionen()
+                    gs.click_archiv()
                     continue
 
                 # Abreise-Button
@@ -627,11 +683,11 @@ def run_tutorial_einfuehrung(dm, clock, renderer, start_step=0):
                     elif event.key == pygame.K_ESCAPE:
                         gs.commit_weitere_viewing('cancel')
                     continue
-                if gs.unbenutzte_viewing is not None:
+                if gs.archiv_viewing is not None:
                     if event.key in (pygame.K_SPACE, pygame.K_RETURN):
-                        gs.commit_unbenutzte_viewing(None)
+                        gs.commit_archiv_viewing(None)
                     elif event.key == pygame.K_ESCAPE:
-                        gs.commit_unbenutzte_viewing('cancel')
+                        gs.commit_archiv_viewing('cancel')
                     continue
                 if gs.pending_storage_select is not None:
                     if event.key == pygame.K_ESCAPE:
@@ -913,6 +969,8 @@ def run_options(dm, clock, renderer):
                             renderer.set_display_info(*dm.get_display_info())
                         elif isinstance(key, tuple) and key[0] == 'lang':
                             settings.set('language', key[1])
+                        elif key in (difficulty.EASY, difficulty.HARD):
+                            difficulty.set(key)
                         break
 
 
@@ -976,10 +1034,11 @@ def run_character_select(dm, clock, renderer, highscores):
     per_char  = per_character_best(highscores)
     gbest     = global_best(highscores)
 
-    # Einmaliges "Alle freigeschaltet"-Popup
-    max_req = max(c.get('unlock_req', 0) for c in visible)
-    if gbest >= max_req and not has_seen_popup('all_unlocked'):
-        mark_popup_seen('all_unlocked')
+    # Einmaliges "Alle freigeschaltet"-Popup – je Kampagne getrennt.
+    max_req    = max(difficulty.effective_unlock_req(c) for c in visible)
+    popup_name = f'all_unlocked_{difficulty.get()}'
+    if gbest >= max_req and not has_seen_popup(popup_name):
+        mark_popup_seen(popup_name)
         dismissed  = False
         weiter_rect = None
         while not dismissed:
@@ -1093,6 +1152,25 @@ def run_game(dm, clock, renderer, gs, highscores):
 
         animating = gs.is_animating()
         shuffling = gs.is_shuffling()
+
+        # ── push(N) / Flip-Rückrotation: Eingaben sperren ─────────────────────
+        # auto_push_flush wird EINMALIG gesetzt, wenn eine gesperrte Sequenz
+        # startet: bereits gepufferte Tasten- und Klick-Events müssen weg, sonst
+        # schlägt ein doppelter Leertasten-Tipp nach dem Entsperren als
+        # ungewollter Extra-Zug durch.
+        if gs.auto_push_flush:
+            pygame.event.clear(pygame.KEYDOWN)
+            pygame.event.clear(pygame.MOUSEBUTTONDOWN)
+            pygame.event.clear(pygame.MOUSEBUTTONUP)
+            gs.auto_push_flush = False
+        if gs.auto_push_active() or gs.flip_anim_locked():
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    pygame.quit(); sys.exit()
+                elif event.type == pygame.KEYDOWN and event.key == pygame.K_F11:
+                    dm.toggle_fullscreen()
+                    renderer.set_display_info(*dm.get_display_info())
+            continue
 
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
@@ -1211,10 +1289,10 @@ def run_game(dm, clock, renderer, gs, highscores):
                             break
                     continue
 
-                if gs.unbenutzte_viewing is not None:
+                if gs.archiv_viewing is not None:
                     for rect, idx in (modal_rects or []):
                         if rect and rect.collidepoint(mx, my):
-                            gs.commit_unbenutzte_viewing(idx)
+                            gs.commit_archiv_viewing(idx)
                             break
                     continue
 
@@ -1270,8 +1348,8 @@ def run_game(dm, clock, renderer, gs, highscores):
                 if renderer.weitere_rect and renderer.weitere_rect.collidepoint(mx, my):
                     gs.click_weitere_optionen()
                     continue
-                if renderer.unbenutzte_rect and renderer.unbenutzte_rect.collidepoint(mx, my):
-                    gs.click_unbenutzte_optionen()
+                if renderer.archiv_rect and renderer.archiv_rect.collidepoint(mx, my):
+                    gs.click_archiv()
                     continue
 
                 if renderer.abreise_btn_rect and renderer.abreise_btn_rect.collidepoint(mx, my):
@@ -1399,11 +1477,11 @@ def run_game(dm, clock, renderer, gs, highscores):
                     elif event.key == pygame.K_ESCAPE:
                         gs.commit_weitere_viewing('cancel')
                     continue
-                if gs.unbenutzte_viewing is not None:
+                if gs.archiv_viewing is not None:
                     if event.key in (pygame.K_SPACE, pygame.K_RETURN):
-                        gs.commit_unbenutzte_viewing(None)
+                        gs.commit_archiv_viewing(None)
                     elif event.key == pygame.K_ESCAPE:
-                        gs.commit_unbenutzte_viewing('cancel')
+                        gs.commit_archiv_viewing('cancel')
                     continue
 
                 if event.key == pygame.K_ESCAPE:
@@ -1461,6 +1539,13 @@ def main():
             break
 
         elif result == 'start':
+            # Beim allerersten "Neues Spiel" die Kampagne wählen lassen.
+            if not has_seen_popup('campaign_chosen'):
+                if run_campaign_select(dm, clock, renderer) is None:
+                    continue
+                mark_popup_seen('campaign_chosen')
+            # Highscores der aktuellen Kampagne laden (kann per Umschalter gewechselt sein).
+            highscores[:] = load_highscores()
             chosen = run_character_select(dm, clock, renderer, highscores)
             if chosen is None:
                 continue
@@ -1500,6 +1585,7 @@ def main():
                     continue
             tut_result = run_tutorial_einfuehrung(dm, clock, renderer, start_step)
             if tut_result == 'new_game':
+                highscores[:] = load_highscores()
                 chosen = run_character_select(dm, clock, renderer, highscores)
                 if chosen is None:
                     continue
@@ -1515,6 +1601,8 @@ def main():
                 renderer.reset_character_select_clouds()
 
         elif result == 'highscores':
+            highscores[:] = load_highscores()
+            defeats[:]    = load_defeats()
             run_highscores_screen(dm, clock, renderer, highscores, defeats)
 
         elif result == 'options':

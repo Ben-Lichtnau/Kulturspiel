@@ -66,8 +66,8 @@ _STRINGS: dict[str, dict[str, str]] = {
     'pile_shuffle':      {'DE': 'Mischen…',          'EN': 'Shuffling…',    'ES': 'Barajando…'},
     'pile_weitere':      {'DE': 'Weitere Opt.',      'EN': 'Further Opt.',  'ES': 'Más opc.'},
     'pile_weitere_label':{'DE': 'Weitere Opt.: {n}', 'EN': 'Further Opt.: {n}', 'ES': 'Más opc.: {n}'},
-    'pile_aufgeschoben': {'DE': 'Aufgeschoben',      'EN': 'Forsaken',      'ES': 'Relegadas'},
-    'pile_aufgeschoben_label': {'DE': 'Aufgeschoben: {n}', 'EN': 'Forsaken: {n}', 'ES': 'Relegadas: {n}'},
+    'pile_archiv': {'DE': 'Archiv',            'EN': 'Forsaken-outdated', 'ES': 'Relegadas-outdated'},
+    'pile_archiv_label': {'DE': 'Archiv: {n}', 'EN': 'Forsaken: {n}-outdated', 'ES': 'Relegadas: {n}-outdated'},
     'storage_slot':      {'DE': 'Speicher {n}',      'EN': 'Vault {n}',     'ES': 'Bóveda {n}'},
 
     # ── Ressourcen-Kreise (unten links) – Hover-Erklärtexte ──────────────────
@@ -111,8 +111,21 @@ _STRINGS: dict[str, dict[str, str]] = {
     'viewing_instr_behalten':
         {'DE': 'Klick: Markieren/Abwählen   SPACE: Bestätigen   ESC: Alle nach unten',
          'EN': 'Click: Mark/Unmark   SPACE: Confirm   ESC: All to the bottom', 'ES': 'Clic: marcar/desmarcar   ESPACIO: Confirmar   ESC: Todas al fondo'},
-    'viewing_unbenutzte_ablage':
-        {'DE': 'Wähle eine Karte zum Zurückholen', 'EN': 'Choose a card to reclaim', 'ES': 'Elige una carta para recuperar'},
+    'viewing_archiv_waehlen':
+        {'DE': 'Hole eine Karte zurück  –  Leertaste beendet',
+         'EN': 'Choose a card to reclaim-outdated', 'ES': 'Elige una carta para recuperar-outdated'},
+    'viewing_archiv_opfer':
+        {'DE': 'Wähle eine Karte, die sich auflöst',
+         'EN': 'xxx', 'ES': 'xxx'},
+    'viewing_instr_archiv_waehlen':
+        {'DE': 'Karte anklicken = zurückholen  ·  Leertaste = fertig',
+         'EN': 'xxx', 'ES': 'xxx'},
+    'viewing_instr_archiv_opfer':
+        {'DE': 'Der Preis: eine dieser Karten verlässt das Spiel für immer',
+         'EN': 'xxx', 'ES': 'xxx'},
+    'viewing_archiv_opfer_auto':
+        {'DE': 'Die letzten beiden Karten lösen sich auf',
+         'EN': 'xxx', 'ES': 'xxx'},
     'viewing_card_drawn':    {'DE': 'gezogen',  'EN': 'drawn',     'ES': 'robada'},
     'viewing_card_discarded':{'DE': 'abgelegt', 'EN': 'discarded', 'ES': 'descartada'},
 
@@ -153,6 +166,37 @@ _STRINGS: dict[str, dict[str, str]] = {
     'all_unlocked_title': {'DE': 'Geschafft!',                            'EN': 'You did it!', 'ES': '¡Logrado!'},
     'all_unlocked_line1': {'DE': 'Du hast nun alle Charaktere freigeschaltet.', 'EN': 'You have now unlocked every character.', 'ES': 'Has desbloqueado ya todos los personajes.'},
     'all_unlocked_line2': {'DE': 'Danke fürs Spielen.',                   'EN': 'Thank you for playing.', 'ES': 'Gracias por jugar.'},
+    # Samhain (das Original) abgeschlossen
+    'all_unlocked_samhain_line1': {'DE': 'Du hast in Samhain alle Charaktere freigeschaltet.',
+                                   'EN': 'You have unlocked every character in Samhain.',
+                                   'ES': 'Has desbloqueado todos los personajes en Samhain.'},
+    'all_unlocked_samhain_line2': {'DE': 'Das Original ist bezwungen. Danke fürs Spielen.',
+                                   'EN': 'The original stands conquered. Thank you for playing.',
+                                   'ES': 'El original ha sido vencido. Gracias por jugar.'},
+    # Beltane (einfach) abgeschlossen – Hinweis auf Samhain
+    'all_unlocked_beltane_line1': {'DE': 'Du hast in Beltane alle Charaktere freigeschaltet.',
+                                   'EN': 'You have unlocked every character in Beltane.',
+                                   'ES': 'Has desbloqueado todos los personajes en Beltane.'},
+    'all_unlocked_beltane_line2': {'DE': 'Doch Samhain, das Original, wartet noch – unerbittlich.',
+                                   'EN': 'But Samhain, the original, still awaits — unforgiving.',
+                                   'ES': 'Pero Samhain, el original, aún aguarda — implacable.'},
+
+    # ── Kampagne / Schwierigkeit ─────────────────────────────────────────────
+    'diff_label':        {'DE': 'Kampagne',   'EN': 'Campaign',  'ES': 'Campaña'},
+    'diff_beltane_name': {'DE': 'Beltane',    'EN': 'Beltane',   'ES': 'Beltane'},
+    'diff_samhain_name': {'DE': 'Samhain',    'EN': 'Samhain',   'ES': 'Samhain'},
+    'diff_beltane_desc': {'DE': '+1 Runde Startphase, schnelleres Voranschreiten in der Kampagne.',
+                          'EN': '+1 round of grace at the start, faster progress through the campaign.',
+                          'ES': '+1 ronda de fase inicial, avance más rápido en la campaña.'},
+    'diff_samhain_desc': {'DE': 'Das Original. Unerbittlich.',
+                          'EN': 'The original. Unforgiving.',
+                          'ES': 'El original. Implacable.'},
+    'campaign_choose_title': {'DE': 'Wähle deine Kampagne',
+                              'EN': 'Choose Your Campaign',
+                              'ES': 'Elige tu campaña'},
+    'campaign_choose_hint':  {'DE': 'Du kannst die andere Kampagne jederzeit parallel beginnen.',
+                              'EN': 'You can start the other campaign in parallel at any time.',
+                              'ES': 'Puedes empezar la otra campaña en paralelo en cualquier momento.'},
 
     # ── Vorahnung-Popup ──────────────────────────────────────────────────────
     'abreise_warning_title': {'DE': 'Eine Vorahnung…', 'EN': 'A premonition…', 'ES': 'Un presagio…'},
@@ -199,6 +243,10 @@ _STRINGS: dict[str, dict[str, str]] = {
     'prompt_tauschen':
         {'DE': 'TAUSCHEN: Klicke eine Option (Edukt ⇄ Produkt)   (ESC = verfallen)',
          'EN': 'SWAP: Click an option (Reagent ⇄ Product)   (ESC = forfeit)', 'ES': 'INTERCAMBIAR: Pulsa una opción (Reactivo ⇄ Producto)   (ESC = renunciar)'},
+
+    'prompt_flip_buy':
+        {'DE': 'Drehe eine Karte um und kaufe sie   (ESC = verfallen)',
+         'EN': 'xxx', 'ES': 'xxx'},
 
     # ── Steuerungshinweise ───────────────────────────────────────────────────
     'ctrl_header':    {'DE': 'Steuerung:',                          'EN': 'Controls:',                  'ES': 'Controles:'},
@@ -326,6 +374,21 @@ _STRINGS: dict[str, dict[str, str]] = {
          'EN': 'They see it coming. Did someone warn them?', 'ES': 'Lo ven venir. ¿Alguien les ha avisado?'},
 
     # ── Dynamische Flag-Tooltips (Renderer) ───────────────────────────────────
+    'zug_singular': {'DE': 'Zug',   'EN': 'xxx', 'ES': 'xxx'},
+    'zug_plural':   {'DE': 'Züge',  'EN': 'xxx', 'ES': 'xxx'},
+
+    'flagtip_zuege_1':
+        {'DE': 'Diese Karte verbraucht deinen ganzen Zug – sie ist nicht mit '
+               'anderen Karten kombinierbar.',
+         'EN': 'xxx', 'ES': 'xxx'},
+
+    'flagtip_zuege_n':
+        {'DE': 'Diese Karte kostet dich {m} Züge: den laufenden (nicht mit '
+               'anderen Karten kombinierbar) und danach {extra} automatisch '
+               'bestätigte im Abstand von 0,8 Sekunden. Währenddessen sind '
+               'Eingaben gesperrt.',
+         'EN': 'xxx', 'ES': 'xxx'},
+
     'flagtip_gierig':
         {'DE': 'Gierig – Multiplikator ×{faktor}. Bei jeder Nutzung steigt der '
                'Faktor um 1 und multipliziert alle Basiskosten (bleibt dauerhaft). '
@@ -629,34 +692,37 @@ _STRINGS: dict[str, dict[str, str]] = {
              "When it passes through again, you get the 3 Cultists back.", 'ES': 'Tus 3 Adeptos vuelven con la siguiente ronda.\n\nMira el montón de descarte: ahí hay ahora una carta "Adepto ×3". Cuando pase de nuevo, recuperarás los 3 Adeptos.'},
 
     'tut_s21_text': {'DE': (
-        "Hier kommt der Ungenutzte-Optionen-Stapel.\n\n"
+        "Hier kommt das Archiv.\n\n"
         "Schiebst du eine normale Optionskarte ungenutzt aus "
         "deinen Slots, landet sie nicht auf der Ablage, "
         "sondern hier – und ist damit erstmal aus deinem "
         "Deck verschwunden. Wenn du Optionen nicht pflegst, "
         "schrumpfen mit der Zeit deine Möglichkeiten.\n\n"
         "(Gottesoptionen und Gefahren, die du später "
-        "kennenlernst, gehen NICHT auf den Ungenutzte-Stapel.)"
+        "kennenlernst, gehen NICHT ins Archiv.)"
     ), 'EN': "Here comes the Forsaken Options pile.\n\n"
              "If you push an ordinary option card off your slots unused, it "
              "does not land on the Discard but here — and is thus gone from "
              "your deck for now. If you neglect your options, your "
              "possibilities shrink over time.\n\n"
              "(Divine Options and Perils, which you'll meet later, do NOT go "
-             "to the Forsaken pile.)", 'ES': 'Aquí llega el montón de Opciones relegadas.\n\nSi empujas una carta de opción normal fuera de tus casillas sin usarla, no acaba en el descarte, sino aquí, y queda así, de momento, fuera de tu mazo. Si no cuidas tus opciones, con el tiempo menguan tus posibilidades.\n\n(Las opciones divinas y los peligros, que conocerás más adelante, NO van al montón de relegadas.)'},
+             "to the Forsaken pile.)", 'ES': 'Aquí llega el montón de Opciones relegadas.\n\nSi empujas una carta de opción normal fuera de tus casillas sin usarla, no acaba en el descarte, sino aquí, y queda así, de momento, fuera de tu mazo. Si no cuidas tus opciones, con el tiempo menguan tus posibilidades.\n\n(Las opciones divinas y los peligros, que conocerás más adelante, NO van al montón de relegadas.)-outdated'},
 
     'tut_s22_text': {'DE': (
-        "Mit Kontakten kannst du den Ungenutzte-Stapel "
-        "ansehen und Karten zurück ins Spiel holen.\n\n"
-        "Die Auswahl funktioniert genauso wie beim "
-        "Weiteren-Stapel: zuerst eine Karte oben auf den "
-        "Nachziehstapel, dann beim Rest oben/unten markieren.\n\n"
+        "Für 1 Kontakt siehst du die obersten 5 Karten des "
+        "Archivs – und kannst sie zurückholen. Aber das Archiv "
+        "gibt nichts umsonst her.\n\n"
+        "Holst du eine Karte hoch, musst du danach eine der "
+        "übrigen bestimmen, die sich auflöst und für immer "
+        "verschwindet. Willst du eine zweite, zerfallen dafür "
+        "die letzten beiden. Wer nichts nimmt, drückt "
+        "Leertaste – dann bleibt alles, wie es war.\n\n"
         "Das musst du jetzt nicht ausprobieren – merk es dir einfach."
     ), 'EN': "With Contacts you can view the Forsaken pile and pull cards back "
              "into play.\n\n"
              "The selection works just like the Further pile: first one card "
              "on top of the Draw pile, then mark the rest top/bottom.\n\n"
-             "You needn't try this now — just keep it in mind.", 'ES': 'Con Contactos puedes mirar el montón de relegadas y traer cartas de vuelta al juego.\n\nLa selección funciona igual que en el montón de Más opciones: primero una carta a la cima del montón de robo, luego marcar el resto cima/fondo.\n\nNo hace falta que lo pruebes ahora; basta con que lo recuerdes.'},
+             "You needn't try this now — just keep it in mind.", 'ES': 'Con Contactos puedes mirar el montón de relegadas y traer cartas de vuelta al juego.\n\nLa selección funciona igual que en el montón de Más opciones: primero una carta a la cima del montón de robo, luego marcar el resto cima/fondo.\n\nNo hace falta que lo pruebes ahora; basta con que lo recuerdes.-outdated'},
 
     'tut_s23_text': {'DE': (
         "Die zwei Speicherslots erscheinen jetzt unterhalb der Stapel.\n\n"
@@ -718,7 +784,7 @@ _STRINGS: dict[str, dict[str, str]] = {
         "7 Reliquien.\n\n"
         "Traumhafte Bilanz! Aber 20 Kultisten kannst du dir "
         "gerade nicht leisten. Lass die Karte nicht ungenutzt "
-        "auf den Ungenutzte-Stapel rutschen – das wäre eine "
+        "ins Archiv rutschen – das wäre eine "
         "Schande. Speichere sie für später!\n\n"
         "Schalte einen Speicherslot frei (anklicken) und lege die Karte "
         "darauf – per erneutem Klick + Kartenwahl oder direkt per "
@@ -758,7 +824,7 @@ _STRINGS: dict[str, dict[str, str]] = {
         "• Ressourcenkarten (normal + ∞)\n"
         "• Flags\n"
         "• Weitere-Optionen-Stapel\n"
-        "• Ungenutzte-Optionen-Stapel\n"
+        "• Archiv\n"
         "• Speicherslots\n\n"
         "Weiter zu Teil 3 – die Flucht."
     ), 'EN': "Part 2 complete!\n\n"
@@ -825,7 +891,7 @@ _STRINGS: dict[str, dict[str, str]] = {
         "Er steigt auf die nächste Stufe, die stärkere Version kehrt danach "
         "zurück.\n\n"
         "Stufe 1 ist besonders – sie hat KEINEN Umlauf. Schiebst du sie "
-        "ungenutzt vom Feld, wandert sie auf den Ungenutzt-Stapel und ist "
+        "ungenutzt vom Feld, wandert sie ins Archiv und ist "
         "nur über Kontakte zurückzuholen. Das Interesse des Gottes muss "
         "also erst geweckt werden.\n\n"
         "Hier siehst du den Geld-Gott auf Stufe 1. Er kostet 3 Geld und "
@@ -1020,7 +1086,7 @@ _STRINGS: dict[str, dict[str, str]] = {
              "later.\n\n"
              "After using it, you choose between two continuations — you'll "
              "see the selection field once you've used the card.", 'ES': 'Esta es la primera etapa de un Ardid.\n\nLos Ardides son planes de varias etapas: inviertes ahora para obtener más después.\n\nTras usarlo, eliges entre dos continuaciones; verás el campo de elección en cuanto hayas usado la carta.'},
-    'tut_op_intro_hint': {'DE': 'Leertaste / Enter  →  weiter', 'EN': 'Space / Enter  →  continue', 'ES': 'Espacio / Intro  →  continuar'},
+    'tut_op_intro_hint': {'DE': 'Leertaste / Enter  →  weiter', 'EN': 'Space / Enter  →  continue-outdated-outdated', 'ES': 'Espacio / Intro  →  continuar'},
 
     'tut_stuck_text': {'DE': (
         "Du warst wohl zu gierig.\n\n"
@@ -1219,7 +1285,7 @@ _CARD_STRINGS.update({
 
 # Karten-Inhalte A–G (Namen, Kurzbeschreibungen, Flavour).
 _CARD_STRINGS.update({
-    'Ablenkungsmanöver': {'EN': 'Diversion', 'ES': 'Maniobra de distracción'},
+    'Feuer im Ostflügel': {'EN': 'xxx', 'ES': 'xxx'},
     'Abtauchen': {'EN': 'Going to Ground', 'ES': 'Ocultarse'},
     'Agent in Deckung': {'EN': 'Agent Under Cover', 'ES': 'Agente encubierto'},
     'Alles zu seiner Zeit': {'EN': 'All in Good Time', 'ES': 'Cada cosa a su tiempo'},
@@ -1342,11 +1408,9 @@ _CARD_STRINGS.update({
     'Freundschaft: Gustav': {'EN': 'Friendship: Gustav', 'ES': 'Amistad: Gustav'},
     'Freundschaft: Joshua': {'EN': 'Friendship: Joshua', 'ES': 'Amistad: Joshua'},
     'Freundschaft: Rabia': {'EN': 'Friendship: Rabia', 'ES': 'Amistad: Rabia'},
-    'Frühjahrsputz': {'EN': 'Spring Cleaning', 'ES': 'Limpieza de primavera'},
     'Geheimbund': {'EN': 'Secret Society', 'ES': 'Sociedad secreta'},
     'Geheimstudie': {'EN': 'Secret Study', 'ES': 'Estudio secreto'},
     'Geistesblitz beim Gelage': {'EN': 'A Flash of Insight at the Feast', 'ES': 'Un destello de lucidez en el festín'},
-    'Generalamnestie': {'EN': 'General Amnesty', 'ES': 'Amnistía general'},
     'Gewähre Asyl und nimm Schutzsuchende einer Art auf – Hungerleider, neidende Gelehrte, geächtete Adlige oder Querulanten. Diese Menschen wollen versorgt werden und machen Probleme, falls du das vernachlässigst. Richtig versorgt können sie dir dafür günstig dauerhaftes Einkommen in Form von Vorrat, Wissen, Reliquien oder Kontakten geben.': {'EN': 'Grant asylum and take in seekers of refuge of one kind — Starvelings, envious Scholars, outcast Nobles or Malcontents. These people want to be provided for and cause trouble if you neglect that. Properly provided for, they can give you cheap, lasting income in the form of Supplies, Knowledge, Relics or Contacts.', 'ES': 'Concede asilo y acoge a una clase de solicitantes de refugio: hambrientos, eruditos envidiosos, nobles proscritos o descontentos. Esta gente quiere ser mantenida y dará problemas si lo descuidas. Bien atendida, a cambio puede darte a bajo coste un ingreso duradero en forma de Provisiones, Saber, Reliquias o Contactos.'},
     'Geächtete Adlige aufnehmen': {'EN': 'Take In Outcast Nobles', 'ES': 'Acoger a nobles proscritos'},
     'Ghaol verlangt das große Festmahl': {'EN': 'Ghaol Demands the Great Feast', 'ES': 'Ghaol exige el gran banquete'},
@@ -1402,7 +1466,7 @@ _CARD_STRINGS.update({
     'Locktaktik': {'EN': 'Bait Tactic', 'ES': 'Táctica de señuelo'},
     'Lähmung': {'EN': 'Paralysis', 'ES': 'Parálisis'},
     'Mache ihn mit unserer Zivilisation bekannt.': {'EN': 'Acquaint him with our civilisation.', 'ES': 'Familiarízalo con nuestra civilización.'},
-    'Machtdemonstration': {'EN': 'Show of Force', 'ES': 'Demostración de fuerza'},
+    'Fackelzug zum Rathaus': {'EN': 'xxx', 'ES': 'xxx'},
     'Manuskripthandel': {'EN': 'Manuscript Trade', 'ES': 'Comercio de manuscritos'},
     'Marktstand': {'EN': 'Market Stall', 'ES': 'Puesto de mercado'},
     'Mein Pulver': {'EN': 'My Powder', 'ES': 'Mi polvo'},
@@ -1412,7 +1476,7 @@ _CARD_STRINGS.update({
     'Namen lösen sich auf': {'EN': 'Names Dissolve', 'ES': 'Los nombres se disuelven'},
     'Neidende Gelehrte aufnehmen': {'EN': 'Take In Envious Scholars', 'ES': 'Acoger a eruditos envidiosos'},
     'Neidender Gelehrter': {'EN': 'Envious Scholar', 'ES': 'Erudito Envidioso'},
-    'Nekromantie auf dem Stadtfriedhof': {'EN': 'Necromancy in the City Graveyard', 'ES': 'Nigromancia en el cementerio de la ciudad'},
+    'Auferweckung der Namenlosen': {'EN': 'xxx', 'ES': 'xxx'},
     'Netzwerk': {'EN': 'Network', 'ES': 'Red'},
     'Netzwerk liquidieren': {'EN': 'Liquidate the Network', 'ES': 'Liquidar la red'},
     'Nie genug, niemals genug': {'EN': 'Never Enough, Never Enough', 'ES': 'Nunca basta, nunca es suficiente'},
@@ -1461,13 +1525,23 @@ _CARD_STRINGS.update({
 # Karten-Inhalte S–Z (Namen, Beschreibungen, Flavour).
 _CARD_STRINGS.update({
     'Sammlerverbund': {'EN': "Collectors' League", 'ES': 'Liga de coleccionistas'},
-    'Schattentransaktion': {'EN': 'Shadow Transaction', 'ES': 'Transacción en la sombra'},
     'Schließer': {'EN': 'Warden', 'ES': 'Carcelero'},
     'Schmugglerring in der Sakristei gewähren': {'EN': 'Allow a Smuggling Ring in the Sacristy', 'ES': 'Permitir una red de contrabando en la sacristía'},
     'Schritt 1 von 2. Nach der Nutzung wählst du zwischen zwei Fortsetzungen.': {'EN': 'Step 1 of 2. After using it, you choose between two continuations.', 'ES': 'Paso 1 de 2. Tras usarla, eliges entre dos continuaciones.'},
     'Schritt 2 von 2 – Weg A': {'EN': 'Step 2 of 2 — Path A', 'ES': 'Paso 2 de 2 – Vía A'},
     'Schritt 2 von 2 – Weg B': {'EN': 'Step 2 of 2 — Path B', 'ES': 'Paso 2 de 2 – Vía B'},
-    'Schwarze Prozession in der Innenstadt': {'EN': 'Black Procession in the City Centre', 'ES': 'Procesión negra en el centro de la ciudad'},
+    'Schwarze Prozession': {'EN': 'xxx', 'ES': 'xxx'},
+    'Lebenswerk': {'EN': 'xxx', 'ES': 'xxx'},
+    'Pfründe beim Domkapitel': {'EN': 'xxx', 'ES': 'xxx'},
+    'Nachtmarkt am Kai': {'EN': 'xxx', 'ES': 'xxx'},
+    'Hungerpredigt': {'EN': 'xxx', 'ES': 'xxx'},
+    'Verbring eine Nacht im Sperrarchiv': {'EN': 'xxx', 'ES': 'xxx'},
+    'Festmahl für den Kommissar': {'EN': 'xxx', 'ES': 'xxx'},
+    'Gib die Heiltümer zurück': {'EN': 'xxx', 'ES': 'xxx'},
+    'Streue Salz auf die Schwelle': {'EN': 'xxx', 'ES': 'xxx'},
+    'Lies die Litanei rückwärts': {'EN': 'xxx', 'ES': 'xxx'},
+    'Kornkammer der Diözese': {'EN': 'xxx', 'ES': 'xxx'},
+    'Leergeräumter Friedhof': {'EN': 'xxx', 'ES': 'xxx'},
     'Sie lauschen mir…': {'EN': 'They Listen to Me…', 'ES': 'Me prestan oído…'},
     'Sie nennen dich "Gebetsmühle"': {'EN': 'They Call You "Prayer-Wheel"', 'ES': 'Te llaman "molinillo de rezos"'},
     'Sie wissen schon zu viel': {'EN': 'They Already Know Too Much', 'ES': 'Ya saben demasiado'},
@@ -1485,7 +1559,7 @@ _CARD_STRINGS.update({
     'Spuren verwischen': {'EN': 'Cover Your Tracks', 'ES': 'Borrar las huellas'},
     'Staatsstreich': {'EN': "Coup d'État", 'ES': 'Golpe de Estado'},
     'Stelle einen Freund dem Fremden vor': {'EN': 'Introduce a Friend to the Stranger', 'ES': 'Presenta a un amigo al Forastero'},
-    'Stille Mobilisierung': {'EN': 'Silent Mobilisation', 'ES': 'Movilización silenciosa'},
+    'Speisung der Fünfzehn': {'EN': 'xxx', 'ES': 'xxx'},
     'Straßenpredigt': {'EN': 'Street Sermon', 'ES': 'Sermón callejero'},
     'Söldner anheuern': {'EN': 'Hire Mercenaries', 'ES': 'Contratar mercenarios'},
     'Titus sucht nach einigen Namen': {'EN': 'Titus Searches for a Few Names', 'ES': 'Titus busca algunos nombres'},
@@ -1509,7 +1583,6 @@ _CARD_STRINGS.update({
     'Wilderei': {'EN': 'Poaching', 'ES': 'Caza furtiva'},
     'Wir kopieren und verbreiten': {'EN': 'We Copy and Distribute', 'ES': 'Copiamos y difundimos'},
     'Wir werden bekannt. Ist dies sichtbar, sind alle Kultisten in Produkten verdoppelt.': {'EN': 'We grow renowned. While this is visible, all Cultists in Products are doubled.', 'ES': 'Ganamos renombre. Si esto está visible, todos los Adeptos en los Productos se duplican.'},
-    'Wissensopfer': {'EN': 'Knowledge Offering', 'ES': 'Ofrenda de Saber'},
     "Xa'thuum quillt aus dem Spalt hervor": {'EN': "Xa'thuum Wells Up from the Cleft", 'ES': "Xa'thuum brota de la hendidura"},
     'Zwinge den Erdtrabanten zum Halt, um den Einfluss des Blutmondes zu verlängern. Dies macht dich außerdem stärker, könnte aber in einer Katastrophe enden': {'EN': "Force the earth's satellite to halt, to prolong the Blood Moon's influence. This also makes you stronger, but could end in catastrophe.", 'ES': 'Obliga al satélite de la Tierra a detenerse para prolongar la influencia de la Luna de Sangre. Esto además te hace más fuerte, pero podría acabar en catástrofe'},
     '…Also spreche ich': {'EN': '…So I Speak', 'ES': '…Así hablo yo'},
