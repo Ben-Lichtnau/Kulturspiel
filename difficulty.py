@@ -16,7 +16,11 @@ import settings
 
 EASY    = 'beltane'
 HARD    = 'samhain'
-DEFAULT = HARD          # Samhain ist das Original
+# Voreinstellung des allerersten Starts: im Hauptmenü ist Beltane markiert,
+# solange der Spieler nichts gewählt hat. Samhain bleibt das Original – an der
+# Kampagnenwahl selbst ändert das nichts, die läuft weiter einmalig beim ersten
+# „Neues Spiel". Muss zu settings._defaults['difficulty'] passen.
+DEFAULT = EASY
 
 _VALID = (EASY, HARD)
 

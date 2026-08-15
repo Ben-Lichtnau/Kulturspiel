@@ -248,7 +248,7 @@ DBLCLICK_MS = 300
 # Optionen einstellbar (settings 'resolve_delay'), diese Grenzen gelten dabei.
 RESOLVE_DELAY_MIN     = 0.1
 RESOLVE_DELAY_MAX     = 2.0
-RESOLVE_DELAY_DEFAULT = 1.0
+RESOLVE_DELAY_DEFAULT = 0.4   # muss zu settings._defaults['resolve_delay'] passen
 
 # ---------------------------------------------------- Animation (seconds)
 ANIM_SHIFT     = 0.30

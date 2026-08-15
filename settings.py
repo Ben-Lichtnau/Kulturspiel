@@ -11,10 +11,16 @@ _defaults = {
     'resolution_idx': 0,   # Index in config.RESOLUTIONS
     'fullscreen':     False,
     'language':       'DE',  # Sprache: 'DE' | 'EN' | 'ES'
-    'difficulty':     'samhain',  # Kampagne: 'beltane' (einfach) | 'samhain' (schwer, Original)
+    # Kampagne: 'beltane' (einfach) | 'samhain' (schwer, Original).
+    # Beltane ist NUR die Voreinstellung des allerersten Starts – sie bestimmt,
+    # welche der beiden im Hauptmenü markiert ist, bevor der Spieler gewählt
+    # hat. Die Kampagnenwahl selbst läuft unverändert (kulturspiel:
+    # run_campaign_select, einmalig beim ersten „Neues Spiel"). Muss zu
+    # difficulty.DEFAULT passen.
+    'difficulty':     'beltane',
     # Abstand, in dem die Karten eines Mehrkarten-Zuges nacheinander aufgelöst
     # werden (Sekunden). Regler in den Optionen, Grenzen s. config.
-    'resolve_delay':  1.0,
+    'resolve_delay':  0.4,
 }
 _data: dict = {}
 
