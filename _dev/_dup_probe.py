@@ -54,6 +54,10 @@ def clear_overlays(gs):
         try: gs.confirm_dual()
         except Exception: gs.dual_escape()
         return True
+    if getattr(gs, 'ferne_wahl', None) is not None:
+        # Diese Probe interessiert sich nur für Gefahren: Wahl sofort beenden,
+        # sonst käme der Reshuffle nie zustande.
+        gs.commit_ferne_wahl(None); return True
     return False
 
 gs = GameState(character=CHARACTERS[0])

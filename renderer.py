@@ -10,15 +10,19 @@ import settings
 import config
 import difficulty
 from lang import T, TCard
-from cards import (razzia_cost, make_insert_card, FLAG_DISPLAY, FLAG_TIP_BY_KEY,
-                   resource_card_title)
+from cards import (razzia_cost, make_insert_card, make_preview_card,
+                   FLAG_DISPLAY, FLAG_TIP_BY_KEY,
+                   resource_card_title, AUSGANG_SYMBOL, AUSGANG_ERSETZT,
+                   AUSGANG_ABLAGE, AUSGANG_ARCHIV, AUSGANG_ZERSTOERT,
+                   folge_namen)
 from config import (
     WIDTH, HEIGHT,
     BG_COLOR, PANEL_BG, CARD_BG, CARD_BG_SELECTED, CARD_BG_UNAFFORDABLE, CARD_BG_PASSIVE,
     CARD_DANGER_BG, CARD_GOD_BG, CARD_GOD_BG_DARK, CARD_RESOURCE_BG, CARD_BORDER, CARD_BORDER_SELECTED,
+    CARD_BG_WUNDE, CARD_BG_SCHWARZE_WUNDE, CARD_BG_SCHWAECHEANFALL,
     CARD_BACK_COLOR, CARD_BACK_BORDER, TEXT_DARK, TEXT_LIGHT, TEXT_DIM, BAR_LINE,
     LOCKED_SLOT_BG, LOCKED_SLOT_BORDER,
-    RESOURCE_COLORS, RES_NAMES, RES_ORDER,
+    RESOURCE_COLORS, RES_NAMES, RES_ORDER, SCHWELLEN_BASIS,
     CARD_W, CARD_H, RES_R,
     UPPER_ROW_Y, LOWER_ROW_Y,
     SLOT_X, SLOT_Y, DRAW_X, DRAW_Y, DISC_X, DISC_Y,
@@ -26,10 +30,13 @@ from config import (
     SLOT_WISSEN_THRESHOLDS, SLOT_COUNT,
     RESOURCE_BAR_Y, RESOURCE_BAR_X, RESOURCE_BAR_SPACING,
     PILE_DIVIDER_X,
+    SWAP_GAP_TOP, SWAP_HANDLE_W, SWAP_HANDLE_H,
     CT_OPTION, CT_RESOURCE, CT_DANGER, CT_GOD, CT_CHOICE,
     ABREISE_BTN_X, ABREISE_BTN_Y, ABREISE_BTN_W, ABREISE_BTN_H,
+    ACTION_BTN_X, ACTION_BTN_Y, ACTION_BTN_W, ACTION_BTN_H, ACTION_BTN_GAP,
     STORE_X, STORE_Y, STORE_COSTS,
     RESOLUTIONS, RESOLUTION_LABELS,
+    RESOLVE_DELAY_MIN, RESOLVE_DELAY_MAX, RESOLVE_DELAY_DEFAULT,
 )
 
 # Runden bis zur Komplettierung je Ritual (= Anzahl Stufen NACH dem kostenlosen
@@ -48,7 +55,55 @@ def _ease_out(t):
     return 1 - (1 - t) ** 3
 
 from carddata import (INSERT_CARD_DATA, GAME_OVER_TEXTS, DANGER_BASES,
-                      CHARACTERS, KOMBI_GROUPS, SPIEGEL_SCHLIFF_BASIS)
+                      CHARACTERS, KOMBI_GROUPS, SPIEGEL_SCHLIFF_BASIS,
+                      RASEREI_VERDACHT_JE_KULTIST, GEFAHR_FX_NAMEN)
+import deathanim
+
+# Schlüsselfarbe der Bildschirmsplitter. Magenta kommt in keiner Spielfarbe vor;
+# selbst wenn, wäre nur ein einzelnes Pixel eines wegfliegenden Splitters
+# durchsichtig.
+_FRAG_COLORKEY = (255, 0, 255)
+
+# Tauschgriffe: helles Neutral für die Pfeile (das Symbol sagt „tauschen"),
+# der Kontaktpunkt daneben sagt „kostet 1 Kontakt". Gesperrt wird beides grau.
+_SWAP_ARROW = (232, 224, 228)
+_SWAP_GREY  = (105, 100, 110)
+
+
+def _goldify(surf, gold=deathanim.GOLD, thresh=80.0):
+    """Kopie von `surf`, in der Schrift, Rand und Symbole goldgelb sind – der
+    Kartenhintergrund aber unverändert bleibt.
+
+    Die Hintergrundfarbe muss dabei nicht bekannt sein: sie ist per Definition
+    die häufigste Farbe der Karte (draw_card füllt das Rechteck flächig, alles
+    Weitere liegt nur darauf). Jedes Pixel wird dann so weit Richtung Gold
+    gezogen, wie es sich von dieser Modalfarbe unterscheidet. Damit funktioniert
+    derselbe Code für helle Karten (dunkle Schrift) wie für die dunklen Gefahr-
+    und Gottkarten (helle Schrift) – bei denen eine reine Helligkeitsformel das
+    Ergebnis genau falsch herum drehen würde.
+
+    Der Alphakanal bleibt unangetastet, damit die abgerundeten Ecken abgerundet
+    bleiben."""
+    out = surf.copy()
+    rgb = pygame.surfarray.pixels3d(out)
+    arr = rgb.astype(np.int16)
+
+    # Modalfarbe = Kartenhintergrund
+    keys = (arr[:, :, 0].astype(np.int32) << 16
+            | arr[:, :, 1].astype(np.int32) << 8
+            | arr[:, :, 2].astype(np.int32))
+    vals, counts = np.unique(keys, return_counts=True)
+    bg_key = int(vals[int(np.argmax(counts))])
+    bg = np.array([(bg_key >> 16) & 255, (bg_key >> 8) & 255, bg_key & 255],
+                  dtype=np.int16)
+
+    dist = np.abs(arr - bg).max(axis=2).astype(np.float32)
+    w    = np.clip(dist / thresh, 0.0, 1.0)[:, :, None]
+    goal = np.array(gold, dtype=np.float32)
+
+    rgb[:, :, :] = np.clip(arr + (goal - arr) * w, 0, 255).astype(np.uint8)
+    del rgb          # Surface wieder entsperren
+    return out
 
 
 
@@ -67,6 +122,10 @@ class Renderer:
         self.font_tutorial_big  = pygame.font.SysFont('arial', 30, bold=True)
         self.font_huge     = pygame.font.SysFont('arial', 31, bold=True)
         self.font_menu_title = pygame.font.SysFont('arial', 54, bold=True)
+        # Todesanimation: der Niederlagenspruch steht groß über der Karte
+        self.font_death_title = pygame.font.SysFont('arial', 76, bold=True)
+        self.font_death_text  = pygame.font.SysFont('arial', 36, bold=True)
+        self.font_death_hint  = pygame.font.SysFont('arial', 26)
         self.font_uses     = pygame.font.SysFont('arial', 22, bold=True)
         self.font_res_num  = pygame.font.SysFont('arial', 60, bold=True)
         self.font_res_name = pygame.font.SysFont('arial', 32)
@@ -74,10 +133,17 @@ class Renderer:
         self.font_lv_big   = pygame.font.SysFont('arial', 36, bold=True)
         self.font_lv_tiny  = pygame.font.SysFont('arial', 20, bold=True)
         self.slot_rects         = []
+        self.swap_arrow_rects   = []   # [(rect, idx), ...] Tauschgriffe (Kontakt)
+        self._swap_hover        = None # (rect, idx, reason) gehoverter Tauschgriff
         self.storage_slot_rects = []   # [(si, rect), ...]
         self.storage_refund_btn_rects = []   # [(si, rect), ...] "Erhalte …"-Knöpfe (aktive leere Slots)
         self.weitere_rect       = None
         self.archiv_rect    = None
+        # Kleine Aufklapp-Dreiecke unten rechts auf Ablage- und Archivstapel
+        # (Durchblättern der Stapel, s. draw_pile_browse).
+        self.disc_browse_rect   = None
+        self.archiv_browse_rect = None
+        self.options_delay_track = None
         self.abreise_btn_rect   = None
         self._verdacht_now           = 0       # aktueller Verdacht (für Razzia-Kostenanzeige)
         self._verdacht_gefahr_now    = 0       # aktueller Verdacht-Gefahr-Level (für polizei_bedingung)
@@ -86,7 +152,9 @@ class Renderer:
         self._gs_ref                 = None    # GameState-Referenz für effective_inputs/outputs
         self._auto_commit_lethal     = False   # Cache: würde commit_turn tödlich sein
         self._flag_tag_rects  = []  # [(rect, flag_key, card)] – für Hover-Tooltips
-        self._card_ref_rects  = []  # [(rect, card_key)] – Hover-Vorschau für Kartennamen
+        self._card_ref_rects  = []  # [(rect, card_key, owner_rect, streng)] – Hover-Projektionen
+        self._cur_card_rect   = None  # Rect der gerade gezeichneten Karte (Besitzer der Refs)
+        self._reset_chain()
         self._res_bar_rects   = []  # [(rect, res)] – Hover über die Ressourcen-Kreise (unten links)
         self._export_scale    = 1   # PDF-Export: alles ×N nativ zeichnen (Standard 1 = kein Effekt)
         # Display-Skalierung (für Tooltip-Mauskoordinaten-Übersetzung)
@@ -104,6 +172,9 @@ class Renderer:
         self._cs_bg_card_rects = None
         self._cs_bg_gbest      = 0
         self.mouse             = (0, 0)   # aktuelle Mauspos (virtuell) – Hover-Erkennung
+        # Kultisten-Blick: Nachrück-Animation, s. draw_weitere_viewing
+        self._weitere_anim_ids   = None
+        self._weitere_anim_start = {}
 
     # ── Texthilfen ───────────────────────────────────────────────────────────
 
@@ -184,7 +255,444 @@ class Renderer:
     # Quelle: FLAG_TIP_BY_KEY aus cards.py (aus FLAG_DISPLAY abgeleitet). Hier
     # KEIN zweites Tooltip-Dict mehr pflegen – nur dynamische Sonderfälle unten.
 
+    # ── Ausgänge: die beiden Ecksymbole + ihre Viertelkreise ─────────────────
+    #
+    # Unten links = was bei NUTZUNG mit der Karte selbst geschieht,
+    # unten rechts = was beim ungenutzten HERAUSSCHIEBEN geschieht.
+    # Beide sitzen in einem Viertelkreis, der auf jeder Karte gleich groß ist,
+    # damit das Auge sie ohne Suchen findet. Jeder Zusatzeffekt wird per Linie
+    # mit dem Viertelkreis seiner Herkunft verbunden – ein Effekt kann nicht
+    # aus dem Nichts entstehen, also hat jede Effektbox genau einen Anschluss.
+
+    AUSGANG_R      = 51      # Radius des Viertelkreises (+10 %)
+    AUSGANG_SYM_R  = 41      # Bezugsgröße der SYMBOLE (−10 %); bewusst
+                             # entkoppelt vom Kreisradius, sonst würde
+                             # das Symbol mit dem Kreis mitwachsen.
+    AUSGANG_FARBE  = (30, 25, 30)
+
+    # Gemeinsamer Rand als Anteil des Radius. 0,20 empirisch bestimmt: die
+    # gemessene Luft zum Bogen und zu den Kartenkanten weicht damit über
+    # alle Auflösungen um höchstens ~3 px voneinander ab (s. _dev-Sweep).
+    AUSGANG_LUFT = 0.20
+
+    def _ausgang_masse(self, s):
+        """(radius, halbe_symbolgröße, strichstärke, mittelpunktabstand).
+
+        Das Symbol ist ein Quadrat mit halber Kantenlänge e, dessen Mittelpunkt
+        c von beiden Kartenkanten entfernt sitzt. Gefordert ist GLEICH VIEL LUFT
+        nach außen wie nach innen:
+
+            Rand zur Kante:  c − e
+            Rand zum Bogen:  R − (c + e)·√2        mit R = r − w/2
+
+        (Das w/2 muss rein, weil pygame die Linie um ihre Mitte zeichnet – sonst
+        ragt der halbe Strich über den geometrischen Endpunkt hinaus.)
+
+        Beide gleich m gesetzt und aufgelöst:
+            c = e + m
+            e = ((R − m)/√2 − m) / 2
+
+        m wählen wir als Anteil des Radius (AUSGANG_LUFT). Dadurch rückt der
+        Mittelpunkt näher ans Eck als die früheren 0,46·r und das Symbol sitzt
+        mittig im Viertelkreis statt nach innen versetzt."""
+        r = int(self.AUSGANG_R * s)
+        w = max(3, int(4.5 * s))
+        R = r - w / 2.0
+        m = r * self.AUSGANG_LUFT
+        e = ((R - m) / math.sqrt(2) - m) / 2.0
+        e = max(3, int(round(e)))
+        c = int(round(e + m))
+        return r, e, w, c
+
+    def _ausgang_zentrum(self, ecke, ox, y, eff_w, h, s):
+        """Mittelpunkt des Symbols im jeweiligen Viertelkreis."""
+        r, _e, _w, c = self._ausgang_masse(s)
+        if ecke == 'use':
+            return ox + c, y + h - c, r
+        return ox + eff_w - c, y + h - c, r
+
+    def _ausgang_zentren(self, ox, y, eff_w, h, s):
+        """Nur die Mittelpunkte – ohne zu zeichnen. Wird gebraucht, damit die
+        Verbindungslinien VOR den Viertelkreisen gezeichnet werden können und
+        dadurch hinter ihnen liegen."""
+        return {'use':     self._ausgang_zentrum('use', ox, y, eff_w, h, s)[:2],
+                'pushoff': self._ausgang_zentrum('pushoff', ox, y, eff_w, h, s)[:2]}
+
+    def _draw_ausgang_symbol(self, ausgang, cx, cy, r, col, s):
+        """Zeichnet das Ausgangssymbol als echte Striche statt als Schriftzeichen.
+
+        Nur so lassen sich Neigung und Strichstärke steuern: die Glyphen von
+        / und \\ stehen zu steil und wirken dünn. Die Schräge ist bewusst
+        flacher als bei der Schrift (Breite = 0.78 × Höhe)."""
+        if ausgang is None:
+            return
+        # Größe kommt aus _ausgang_masse und ist so bemessen, dass nichts über
+        # den Bogen hinausragt – quadratisch, damit die Schrägen symmetrisch
+        # bleiben und der Gedankenstrich zur selben Familie gehört.
+        _r, e, w, _c = self._ausgang_masse(s)
+        b = a = e
+        if ausgang == AUSGANG_ABLAGE:                    # /
+            striche = [((cx - b, cy + a), (cx + b, cy - a))]
+        elif ausgang == AUSGANG_ARCHIV:                  # \
+            striche = [((cx - b, cy - a), (cx + b, cy + a))]
+        elif ausgang == AUSGANG_ZERSTOERT:               # X = beide Schrägen
+            striche = [((cx - b, cy + a), (cx + b, cy - a)),
+                       ((cx - b, cy - a), (cx + b, cy + a))]
+        elif ausgang == AUSGANG_ERSETZT:                 # → Pfeil nach rechts
+            # Früher ein bloßer Gedankenstrich: der sagte DASS etwas geschieht,
+            # aber nicht, dass aus dieser Karte eine andere WIRD. Der Pfeil ist
+            # derselbe wie bei einer WirdZu-Folgekarte (sym_wirdzu) – gleiche
+            # Bedeutung, gleiches Zeichen. Die Spitze sitzt am rechten Ende und
+            # ist so flach wie die Schrägen der anderen Symbole.
+            _x0, _x1 = cx - int(b * 1.35), cx + int(b * 1.35)
+            _sp = max(2, int(b * 0.75))
+            striche = [((_x0, cy), (_x1, cy)),
+                       ((_x1 - _sp, cy - _sp), (_x1, cy)),
+                       ((_x1 - _sp, cy + _sp), (_x1, cy))]
+        else:
+            return
+        for p0, p1 in striche:
+            pygame.draw.line(self.screen, col, p0, p1, w)
+
+    @staticmethod
+    def _hat_ersatz_zeile(card):
+        """Schreibt diese Karte unten mittig den Namen ihrer Ersatzkarte hin?
+
+        Muss exakt die Bedingung in _draw_ausgang_ecken spiegeln – die
+        Effektzeilen müssen den Platz dafür freilassen, sonst schreiben beide
+        übereinander (sichtbar geworden an der Dämmerung → Mein Pulver)."""
+        return any(
+            ausgang == AUSGANG_ERSETZT and ersatz
+            for ausgang, ersatz in (
+                (getattr(card, 'ausgang_use', None), getattr(card, 'ersatz_use', None)),
+                (getattr(card, 'ausgang_pushoff', None), getattr(card, 'ersatz_pushoff', None)),
+            ))
+
+    def _draw_ausgang_ecken(self, card, ox, y, eff_w, h, s, dark_bg):
+        """Zeichnet beide Viertelkreise samt Symbol und registriert die
+        Hover-Flächen. Muss NACH den Effektzeilen laufen, damit die
+        Verbindungslinien hinter den Kreisen verschwinden."""
+        col = (215, 205, 200) if dark_bg else self.AUSGANG_FARBE
+        bg  = CARD_BG_SELECTED if False else None
+        for ecke, ausgang, ersatz in (
+                ('use',     getattr(card, 'ausgang_use', None),
+                            getattr(card, 'ersatz_use', None)),
+                ('pushoff', getattr(card, 'ausgang_pushoff', None),
+                            getattr(card, 'ersatz_pushoff', None))):
+            cx, cy, r = self._ausgang_zentrum(ecke, ox, y, eff_w, h, s)
+            corner_x = ox if ecke == 'use' else ox + eff_w
+            corner_y = y + h
+            bogen = pygame.Rect(corner_x - r, corner_y - r, 2 * r, 2 * r)
+            start, ende = (0, math.pi / 2) if ecke == 'use' else (math.pi / 2, math.pi)
+            try:
+                pygame.draw.arc(self.screen, col, bogen, start, ende, max(2, int(3 * s)))
+            except Exception:
+                pass
+            self._draw_ausgang_symbol(ausgang, cx, cy, r, col, s)
+            box = pygame.Rect(cx - r // 2, cy - r // 2, r, r)
+            self._flag_tag_rects.append((box, f'ausgang:{ecke}', card))
+            if ausgang == AUSGANG_ERSETZT and ersatz:
+                txt = self.font_tiny.render(
+                    T('ausgang_ersetzt_durch', was=TCard(ersatz)), True, col)
+                self.screen.blit(txt, (ox + (eff_w - txt.get_width()) // 2,
+                                       y + h - int(16 * s)))
+
+    def _ausgang_tooltip(self, ecke, card):
+        """Hovertext einer Ausgangs-Ecke."""
+        ausgang = getattr(card, 'ausgang_use' if ecke == 'use' else 'ausgang_pushoff', None)
+        ersatz  = getattr(card, 'ersatz_use' if ecke == 'use' else 'ersatz_pushoff', None)
+        seite   = 'use' if ecke == 'use' else 'push'
+        if ausgang is None:
+            return T(f'ausgang_{seite}_nie')
+        if ausgang == AUSGANG_ERSETZT:
+            if ersatz is None and ecke == 'use' and any(
+                    isinstance(e, tuple) and e and e[0] == 'wahl_wird_zu'
+                    for e in (getattr(card, 'folgekarten', None) or [])):
+                return T('ausgang_use_ersetzt_wahl')
+            return T(f'ausgang_{seite}_ersetzt', was=TCard(ersatz or '?'))
+        return T(f'ausgang_{seite}_{ausgang}')
+
+    def _draw_effekt_zeilen(self, card, ox, y, eff_w, h, s, dark_bg, bottom_line, zentren):
+        """Zeichnet die Effektzeilen aus card.effekte und verbindet jede per
+        Linie mit dem Viertelkreis ihrer Herkunft. Gibt die neue bottom_line
+        zurück."""
+        effekte = getattr(card, 'effekte', None) or []
+        if not effekte:
+            return bottom_line
+        gut_col  = (140, 210, 160) if dark_bg else (30, 120, 60)
+        bad_col  = (225, 110, 110) if dark_bg else (185, 40, 40)
+        neut_col = (200, 195, 205) if dark_bg else (60, 55, 65)
+        line_col = (150, 145, 150) if dark_bg else (40, 35, 40)
+        # Zentriert zwischen den beiden Viertelkreis-Enden, nicht linksbündig:
+        # die Zeilen gehören optisch zwischen die Ecken, an denen sie hängen.
+        mitte_x    = ox + eff_w // 2
+        freie_breite = self._freie_breite_fn(y, eff_w, h, s)
+
+        # Längster Effekt nach OBEN: von unten nach oben gezeichnet, also die
+        # kurzen zuerst. Oben ist am meisten Platz, dort passt der längste Text.
+        # Der Rang schlägt die Länge: Nebenwirkungen (rang=-1) sinken unter die
+        # Handlungen, egal wie kurz oder lang diese sind.
+        effekte = sorted(effekte,
+                         key=lambda e: (getattr(e, 'rang', 0),
+                                        len(self._effekt_text(e))))
+        for eff in effekte:
+            text = self._effekt_text(eff)
+            if eff.bedingt:
+                text += ' ?'
+            col  = gut_col if eff.gut else (bad_col if eff.gut is False else neut_col)
+            # Wahl-Gruppen („A / B / C") sind bewusst EIN Effekt und sollen als
+            # Ganzes hoverbar bleiben – zu breite Zeilen werden deshalb
+            # umgebrochen statt aufgeteilt. Die Verbindungslinie hängt an der
+            # Mitte des ganzen Blocks, nicht an einer einzelnen Zeile.
+            font, zeilen = self._effekt_layout(text, bottom_line, freie_breite)
+            zh      = font.get_height()
+            block_h = len(zeilen) * zh
+            top     = bottom_line - block_h
+            breiteste = 0
+            for i, zl in enumerate(zeilen):
+                zs = font.render(zl, True, col)
+                breiteste = max(breiteste, zs.get_width())
+                self.screen.blit(zs, (mitte_x - zs.get_width() // 2, top + i * zh))
+            tx = mitte_x - breiteste // 2
+            ty = top
+            # Hover-Fläche für den ganzen Effekt (z.B. die Wahl-Gruppe)
+            self._flag_tag_rects.append(
+                (pygame.Rect(tx, ty, breiteste, block_h), f'effekt:{eff.key}', card))
+            # Genannte Folgekarten einzeln hoverbar machen → Projektionskette.
+            self._register_effekt_cardrefs(eff, zeilen, font, mitte_x, top, zh)
+            # Verbindungslinie zum Viertelkreis der Herkunft. 'beide' bekommt
+            # zwei Linien – der Effekt hängt ja wirklich an beiden Ereignissen.
+            # Doppelte Strichstärke; gezeichnet wird VOR den Kreisen, damit sie
+            # dort verschwinden statt sie zu durchschneiden.
+            ecken = (['use', 'pushoff'] if eff.herkunft == 'beide'
+                     else [eff.herkunft])
+            anker_y = ty + block_h // 2
+            for ecke in ecken:
+                if ecke not in zentren:
+                    continue
+                zx, zy = zentren[ecke]
+                start  = (tx - int(4 * s), anker_y) if ecke == 'use' else \
+                         (tx + breiteste + int(4 * s), anker_y)
+                try:
+                    pygame.draw.line(self.screen, line_col, start, (zx, zy),
+                                     max(3, int(3 * s)))
+                except Exception:
+                    pass
+            bottom_line -= block_h + int(3 * s)
+        return bottom_line
+
+    def _register_effekt_cardrefs(self, eff, zeilen, font, mitte_x, top, zh):
+        """Legt für jeden in einer Effektzeile GENANNTEN Kartennamen ein eigenes
+        Hover-Rect an (cardref → Projektion der Karte). Ohne das wäre nur die
+        ganze Zeile hoverbar und man könnte bei „A / B / C" nicht sagen, welche
+        Karte gemeint ist.
+
+        Die Zeile ist zu diesem Zeitpunkt schon umgebrochen und zentriert
+        gezeichnet; die Namen werden deshalb im zusammengesetzten Text gesucht
+        und pro Zeile in x-Positionen zurückgerechnet. Läuft ein Name über den
+        Umbruch, bekommt er je Teilstück ein Rect.
+
+        Zuständig ist allein das Vorhandensein von params['keys'], nicht mehr
+        ein bestimmter tag_key: damit ist JEDE Effektzeile, die Karten NENNT,
+        automatisch projizierbar (Folgekarten wie Bürgerkriegspool), statt dass
+        jede neue Textform hier einzeln nachgetragen werden müsste."""
+        keys = list(eff.params.get('keys', []) or [])
+        if not keys:
+            return
+        namen  = [TCard(n) for n in folge_namen(keys)]
+        voll   = ' '.join(zeilen)
+        starts, pos = [], 0
+        for zl in zeilen:
+            starts.append(pos)
+            pos += len(zl) + 1
+        such = 0
+        for key, name in zip(keys, namen):
+            i = voll.find(name, such)
+            if i < 0:
+                continue
+            such = i + len(name)
+            for zi, zl in enumerate(zeilen):
+                a = max(i, starts[zi])
+                b = min(i + len(name), starts[zi] + len(zl))
+                if a >= b:
+                    continue
+                lx = mitte_x - font.size(zl)[0] // 2
+                x0 = lx + font.size(zl[:a - starts[zi]])[0]
+                x1 = lx + font.size(zl[:b - starts[zi]])[0]
+                rect = pygame.Rect(x0 - 2, top + zi * zh, (x1 - x0) + 4, zh)
+                self._card_ref_rects.append(
+                    (rect, key, self._cur_card_rect or rect, False))
+
+    def _freie_breite_fn(self, y, eff_w, h, s):
+        """Liefert eine Funktion bottom_line → nutzbare Textbreite.
+
+        Der Viertelkreis nimmt nach oben hin weniger Platz weg (Kreisgleichung),
+        deshalb passt oben mehr Text hin – genau darum stehen die längsten
+        Effekte oben. Als Methode herausgezogen, damit auch die Zeilen außerhalb
+        des Effektmodells (Seher, Razzia-Formel, Mond …) dieselbe Geometrie
+        benutzen und nicht mehr über den Kartenrand laufen."""
+        unterkante = y + h
+        R          = self.AUSGANG_R * s
+
+        def freie_breite(bl):
+            dy  = max(0.0, unterkante - bl)
+            weg = 2 * math.sqrt(max(0.0, R * R - dy * dy)) if dy < R else 0.0
+            return max(int(40 * s), int(eff_w - weg - 10 * s))
+        return freie_breite
+
+    def _blit_fx_zeile(self, text, col, ox, eff_w, bottom_line, freie_breite):
+        """Zeichnet EINE Zusatzzeile (kein Modelleffekt) mit demselben Layout
+        wie die Effektzeilen: zentriert, umgebrochen, notfalls kleiner oder
+        gekürzt. Gibt die neue bottom_line zurück."""
+        font, zeilen = self._effekt_layout(text, bottom_line, freie_breite)
+        zh   = font.get_height()
+        top  = bottom_line - len(zeilen) * zh
+        for i, zl in enumerate(zeilen):
+            zs = font.render(zl, True, col)
+            self.screen.blit(zs, (ox + (eff_w - zs.get_width()) // 2, top + i * zh))
+        return top - max(2, int(2 * (eff_w / 228.0)))
+
+    def _effekt_layout(self, text, bottom_line, freie_breite):
+        """Sucht Schrift und Zeilenumbruch für EINE Effektzeile so, dass sie
+        garantiert zwischen die Viertelkreise passt.
+
+        Die nutzbare Breite hängt von der Höhe ab (unten schneidet der Kreis
+        mehr weg), und die Höhe hängt von der Zeilenzahl ab – deshalb wird
+        iteriert: umbrechen, Blockhöhe bestimmen, mit der Breite an der neuen
+        Oberkante nochmal umbrechen. Passt es dann immer noch nicht, wird die
+        Schrift eine Stufe kleiner gewählt, statt über den Kreis zu laufen.
+        """
+        def breiten(n, font):
+            """Nutzbare Breite je Zeile, wenn der Block n Zeilen hoch ist.
+
+            Gemessen an der UNTERKANTE der Zeile, nicht an ihrer Oberkante:
+            der Viertelkreis frisst sich nach unten immer weiter herein, und
+            die Glyphen stehen bis zur Unterkante. Mit der Oberkante gemessen
+            galt jede Zeile als passend, während ihre untere Hälfte längst im
+            Kreis lag – genau so lief der Text bisher in die Ecke."""
+            zh   = font.get_height()
+            oben = bottom_line - n * zh
+            return lambda i: freie_breite(oben + (i + 1) * zh)
+
+        for font in (self.font_tiny, self.font_micro):
+            zeilen = self._wrap_effekt(text, freie_breite(bottom_line), font)
+            for _ in range(4):                       # Fixpunkt suchen
+                neu = self._wrap_effekt_variabel(text, font,
+                                                 breiten(len(zeilen), font))
+                if neu == zeilen:
+                    break
+                zeilen = neu
+            breite = breiten(len(zeilen), font)
+            if all(font.size(z)[0] <= breite(i) for i, z in enumerate(zeilen)):
+                return font, zeilen
+        # Auch die kleine Schrift reicht nicht: hart kürzen, damit nichts
+        # über den Viertelkreis hinausragt – je Zeile mit IHRER eigenen Breite,
+        # sonst überlebt die unterste Zeile die Kürzung unbeschadet und ragt
+        # weiter heraus (die ist am Kreis die engste, nicht die großzügigste).
+        font   = self.font_micro
+        zeilen = self._wrap_effekt(text, freie_breite(bottom_line), font)
+        breite = breiten(len(zeilen), font)
+        zeilen = [self._kuerzen(z, breite(i), font)
+                  for i, z in enumerate(zeilen)]
+        return font, zeilen
+
+    def _kuerzen(self, text, maxw, font):
+        if font.size(text)[0] <= maxw:
+            return text
+        while text and font.size(text + '…')[0] > maxw:
+            text = text[:-1]
+        return text + '…'
+
+    def _wrap_effekt(self, text, maxw, font=None):
+        """Bricht eine Effektzeile wortweise auf `maxw` um. Gibt mindestens
+        eine Zeile zurück."""
+        font = font or self.font_tiny
+        if font.size(text)[0] <= maxw:
+            return [text]
+        zeilen, akt = [], ''
+        for wort in text.split(' '):
+            probe = (akt + ' ' + wort).strip()
+            if akt and font.size(probe)[0] > maxw:
+                zeilen.append(akt)
+                akt = wort
+            else:
+                akt = probe
+        if akt:
+            zeilen.append(akt)
+        return zeilen or [text]
+
+    def _wrap_effekt_variabel(self, text, font, breite):
+        """Wie _wrap_effekt, aber jede Zeile hat ihre eigene nutzbare Breite
+        (`breite(i)` für Zeile i). Der Viertelkreis nimmt weiter unten mehr
+        weg – eine Zeile, die auf Höhe der Blockoberkante noch passt, ragt
+        als UNTERSTE Zeile über den Kreis hinaus. Nur mit dieser Fassung
+        umbricht der Text dort früher, wo wirklich weniger Platz ist."""
+        zeilen, akt = [], ''
+        for wort in text.split(' '):
+            probe = (akt + ' ' + wort).strip()
+            if akt and font.size(probe)[0] > breite(len(zeilen)):
+                zeilen.append(akt)
+                akt = wort
+            else:
+                akt = probe
+        if akt:
+            zeilen.append(akt)
+        return zeilen or [text]
+
+    def _effekt_text(self, eff):
+        """Sichtbarer Text eines Effekts. Folgekarten werden hier gebaut, weil
+        sie aus mehreren übersetzten Kartennamen plus Zielsymbol bestehen:
+        „Name ↓", „3× Name ↑", „A / B / C ↓" (Wahl), „Name ×" (Entfernen)."""
+        if eff.tag_key == 'card_fx_folge':
+            namen = [TCard(n) for n in folge_namen(eff.params.get('keys', []))]
+            txt   = ' / '.join(namen)          # Wahl: alle in EINER Zeile
+            n     = eff.params.get('n', 1)
+            if n and n > 1:
+                txt = f"{n}× {txt}"
+            if eff.params.get('einzeln'):
+                txt += ' (1×)'
+            # Geschütztes Leerzeichen: der Pfeil darf beim Umbruch nie allein
+            # auf einer Zeile landen (_wrap_effekt trennt nur an ' ').
+            pfeil = eff.params.get('pfeil', '')
+            return f"{txt} {pfeil}".strip() if pfeil else txt
+        try:
+            return T(eff.tag_key, **self._effekt_params(eff))
+        except Exception:
+            return eff.tag_key
+
+    def _effekt_params(self, eff):
+        """Platzhalter eines Effekts auflösen – Ressourcennamen übersetzt."""
+        p = dict(eff.params)
+        if 'keys' in p:
+            # Kartenschlüssel → übersetzte Namen als {namen}. Damit kann eine
+            # Effektzeile eine Kartenliste NENNEN, ohne sie im Sprachschlüssel
+            # zu duplizieren (Quelle bleibt die Kartendatenliste). Die Wahl-
+            # Folgekarten (card_fx_folge) gehen diesen Weg NICHT – sie bauen
+            # ihren Text in _effekt_text komplett selbst und kehren vorher um.
+            p['namen'] = ' / '.join(TCard(n) for n in folge_namen(p['keys']))
+        if 'res' in p:
+            r = p['res']
+            # {res} ist der RESSOURCEN-Name (Ressourcenertrag „+3 Vorrat"),
+            # {name} der GEFAHREN-Name (Effektzeile „Erhöht deine Fresssucht").
+            # Früher war beides derselbe String – daher „Gefahr Verdacht" für
+            # etwas, das im Spiel überall Razzia heißt.
+            p['res']  = TCard(RES_NAMES.get(r, r))
+            p['name'] = TCard(GEFAHR_FX_NAMEN.get(r, RES_NAMES.get(r, r)))
+        if 'delta' in p:
+            d = p['delta']
+            p['sign']  = '+' if d > 0 else ''
+            p['delta'] = abs(d)
+        return p
+
     def _flag_tooltip_text(self, key, card):
+        if key.startswith('ausgang:'):
+            return self._ausgang_tooltip(key.split(':', 1)[1], card)
+        # Effektzeilen tragen 'effekt:<eff.key>'. Seit die Chips TÖDLICH,
+        # GIERIG und „m Züge" entfallen sind, hängen deren Tooltips an der
+        # Zeile – der Schlüssel wird deshalb ohne Präfix erneut aufgelöst,
+        # statt hier jede Zeile einzeln nachzupflegen.
+        if key.startswith('effekt:'):
+            return self._flag_tooltip_text(key.split(':', 1)[1], card)
         if key == 'zuege':
             m = getattr(card, 'zuege', 1)
             if m <= 1:
@@ -236,14 +744,32 @@ class Renderer:
         self._display_ox    = ox
         self._display_oy    = oy
 
-    def draw_flag_tooltips(self):
-        """Zeigt beim Hovern über einen Flag-Tag eine kurze Erklärung."""
-        if not self._flag_tag_rects:
+    def draw_flag_tooltips(self, rects=None, cardrefs=None):
+        """Zeigt beim Hovern über einen Flag-Tag eine kurze Erklärung.
+
+        Ohne Argumente gilt das gesammelte Brett/Overlay; mit `rects`/`cardrefs`
+        arbeitet dieselbe Mechanik auf einer fremden Rect-Menge – so bekommen
+        die Projektionen der Kette exakt die gleichen Tooltips wie echte
+        Karten, obwohl ihre Rects nicht im Brett-Satz stehen."""
+        eigene = rects is None
+        quelle = self._flag_tag_rects if eigene else rects
+        refs   = self._card_ref_rects if cardrefs is None else cardrefs
+        if not quelle:
             return
         raw_mx, raw_my = pygame.mouse.get_pos()
         mx = int((raw_mx - self._display_ox) / self._display_scale)
         my = int((raw_my - self._display_oy) / self._display_scale)
-        for trect, key, card in self._flag_tag_rects:
+        # Über einem Kartennamen gehört die Fläche der Projektion – dann keinen
+        # Effekt-Tooltip darüberlegen (die Zeile registriert beides).
+        if any(r.collidepoint(mx, my) for r, _k, _o, _s in refs):
+            return
+        # Projektionen liegen ÜBER dem Brett: darunter verdeckte Flag-Rects
+        # dürfen keinen Tooltip mehr auslösen (für die Kette selbst gilt das
+        # natürlich nicht – die zeichnet ihre Tooltips genau so).
+        if eigene and any(p['rect'] and p['rect'].collidepoint(mx, my)
+                          for p in self._chain):
+            return
+        for trect, key, card in quelle:
             if not trect.collidepoint(mx, my):
                 continue
             _raw_tip = self._flag_tooltip_text(key, card)
@@ -337,6 +863,69 @@ class Renderer:
         pad  = int(6 * self._export_scale)
         rect = pygame.Rect(cx - r - pad, cy - r - pad, 2 * (r + pad), 2 * (r + pad))
         self._flag_tag_rects.append((rect, key, card))
+
+    # Voraussetzungen auf der Mittellinie: bis zu so vielen Einheiten einzeln,
+    # darüber kompakt als „○ ×N". Bei r=12 sind 5 Kreise 130 px breit – auf der
+    # 212 px langen Linie bleiben damit gut 40 px Luft je Seite.
+    REQ_MAX_EINZELN = 5
+    REQ_RING_UNMET  = (215, 60, 70)
+
+    def _draw_req_circle(self, res, x, y, r, erfuellt):
+        """Ein Voraussetzungskreis. Unerfüllt → roter Ring statt dunklem Rand."""
+        if isinstance(res, tuple):
+            self.draw_dual_circle_resource(res[0], res[1], x, y, radius=r)
+        else:
+            self.draw_circle_resource(res, x, y, radius=r)
+        if not erfuellt:
+            pygame.draw.circle(self.screen, self.REQ_RING_UNMET, (x, y), r, 2)
+
+    def draw_requirement_line(self, card, items, cx, cy, max_w=200, text_col=None):
+        """Zeichnet die Voraussetzungen mittig AUF der Trennlinie.
+
+        Die Kreise sind bewusst 20 % kleiner als Edukt/Produkt – so liest sich
+        die Zeile als eigene Kategorie und nicht als dritte Edukt-Reihe. Ist die
+        Voraussetzung nicht erfüllt, bekommt jeder Kreis einen roten Ring: die
+        Karte ist dann gesperrt, obwohl das Edukt bezahlbar wäre."""
+        if not items:
+            return
+        r, gap   = self._small_circle_dims()
+        cell     = r * 2 + gap
+        erfuellt = (self._gs_ref is None
+                    or self._gs_ref.requirements_met(card))
+        total    = sum(cnt for _, cnt, _ in items)
+
+        if total <= self.REQ_MAX_EINZELN:
+            units = []
+            for res, cnt, _ in items:
+                units.extend([res] * cnt)
+            block_w = max(0, len(units) * cell - gap)
+            x = cx - block_w // 2 + r
+            for res in units:
+                self._draw_req_circle(res, x, cy, r, erfuellt)
+                x += cell
+        else:
+            # Kompakt: je Eintrag ein Kreis + „×N"; die Einträge stehen
+            # nebeneinander, weil auf der Linie nur eine Zeile Platz hat.
+            txt_gap = int(6 * self._export_scale)
+            # Die Kartenschrift, nicht Weiß: die Mittellinie liegt auf hellem
+            # Kartengrund, dort wäre weißer Text unlesbar.
+            col     = text_col if text_col is not None else TEXT_DARK
+            parts   = []
+            for res, cnt, _ in items:
+                ts = self.font_small.render(f"×{cnt}", True, col)
+                parts.append((res, ts, r * 2 + txt_gap + ts.get_width()))
+            block_w = sum(w for _, _, w in parts) + gap * (len(parts) - 1)
+            x = cx - block_w // 2
+            for res, ts, w in parts:
+                self._draw_req_circle(res, x + r, cy, r, erfuellt)
+                self.screen.blit(ts, (x + r * 2 + txt_gap,
+                                      cy - ts.get_height() // 2))
+                x += w + gap
+
+        pad  = int(4 * self._export_scale)
+        rect = pygame.Rect(cx - block_w // 2 - pad, cy - r - pad,
+                           block_w + 2 * pad, 2 * (r + pad))
+        self._flag_tag_rects.append((rect, 'res_voraussetzung', card))
 
     def draw_resource_group(self, items, cx, cy, max_w=120, max_h=None, small=False,
                             card=None, side=None):
@@ -519,10 +1108,10 @@ class Renderer:
 
         Aufgelöst → konkrete Verdacht-Zahl (×N), oder gar nichts wenn N=0
         (kein Kultist im Edukt gewählt).
-        Sonst → generische Formel [Verdacht] × 5 · #[Kultist]."""
+        Sonst → generische Formel [Verdacht] × N · #[Kultist]."""
         chosen_k, is_concrete = self._raserei_kultist_for(card)
         if is_concrete:
-            amount = chosen_k * 5
+            amount = chosen_k * RASEREI_VERDACHT_JE_KULTIST
             if amount > 0:
                 self.draw_resource_group(
                     [('verdacht', amount, False)], cx, cy, max_w=max_w, small=small)
@@ -530,7 +1119,7 @@ class Renderer:
 
         r = self._small_circle_dims()[0] if small else RES_R
         gap = 6
-        ts_m = self.font_big.render("× 5 ·", True, (255, 255, 255))
+        ts_m = self.font_big.render(f"× {RASEREI_VERDACHT_JE_KULTIST} ·", True, (255, 255, 255))
         ts_h = self.font_big.render("#", True, (255, 255, 255))
         unit_w = (r * 2 + gap + ts_m.get_width() + gap
                   + ts_h.get_width() + gap + r * 2)
@@ -611,10 +1200,9 @@ class Renderer:
         font  = pygame.font.SysFont('arial', max(12, int(16 * s)), bold=True)
         col   = (235, 95, 95)
         if msg is None:
-            if reason == 'zu_viel_verdacht':
-                msg = T('polizei_warn_trubel')
-            else:
-                msg = T('polizei_warn_keine_akte')
+            # Es gibt nur noch einen Polizei-Sperrgrund ('keine_gefahr'); die
+            # Verdacht-≤25-Sperre ist entfallen (s. polizei_block_reason).
+            msg = T('polizei_warn_keine_akte')
         lines = self._wrap_text(msg, font, max_w, max_lines=4)
         line_h = font.get_height()
         total_h = len(lines) * line_h
@@ -705,6 +1293,35 @@ class Renderer:
                 txt = self.font_big.render(str(count), True, TEXT_LIGHT)
                 self.screen.blit(txt, (ox + eff_w - 40, y + h - 38))
 
+    def draw_auto_push_counter(self, gs):
+        """Rundenzeiger: wie viele automatische Zugbestätigungen noch anstehen.
+
+        Sitzt mittig auf dem Nachziehstapel und liest `auto_push_remaining` jeden
+        Frame frisch. Die Zahl geht damit auch WIEDER HOCH, wenn die laufende
+        Kette unterwegs weitere Züge einsammelt – etwa ein herausgeschobener
+        Schwächeanfall (s. GameState.start_auto_push: Züge addieren sich)."""
+        n = getattr(gs, 'auto_push_remaining', 0)
+        if n <= 0:
+            return
+        num_surf = self.font_res_num.render(str(n), True, (255, 235, 190))
+        lbl_surf = self.font_uses.render(T('auto_push_counter'), True, (235, 190, 120))
+        pad_x, pad_y = 22, 12
+        box_w = min(CARD_W - 10,
+                    max(num_surf.get_width(), lbl_surf.get_width()) + 2 * pad_x)
+        box_h = num_surf.get_height() + lbl_surf.get_height() + 2 * pad_y + 2
+        box_x = DRAW_X + (CARD_W - box_w) // 2
+        box_y = DRAW_Y + (CARD_H - box_h) // 2
+
+        panel = pygame.Surface((box_w, box_h), pygame.SRCALPHA)
+        pygame.draw.rect(panel, (22, 14, 8, 230), panel.get_rect(), border_radius=12)
+        self.screen.blit(panel, (box_x, box_y))
+        pygame.draw.rect(self.screen, (215, 160, 70),
+                         (box_x, box_y, box_w, box_h), 3, border_radius=12)
+        self.screen.blit(num_surf, (box_x + (box_w - num_surf.get_width()) // 2,
+                                    box_y + pad_y))
+        self.screen.blit(lbl_surf, (box_x + (box_w - lbl_surf.get_width()) // 2,
+                                    box_y + pad_y + num_surf.get_height() + 2))
+
     # ── Karte ─────────────────────────────────────────────────────────────────
 
     @staticmethod
@@ -744,8 +1361,11 @@ class Renderer:
                 pad  = 2
                 rect = pygame.Rect(cx - pad, bottom - line_h, w + 2 * pad, line_h)
                 if tip.startswith('cardref:'):
-                    # Kartenname → Hover-Zoom-Vorschau der referenzierten Karte.
-                    self._card_ref_rects.append((rect, tip[len('cardref:'):]))
+                    # Kartenname → Hover-Projektion der referenzierten Karte. Das
+                    # Rect der Trägerkarte wandert mit: daran hängt die Kette.
+                    owner = self._cur_card_rect or rect
+                    self._card_ref_rects.append(
+                        (rect, tip[len('cardref:'):], owner, False))
                 else:
                     self._flag_tag_rects.append((rect, tip, card))
             cx += w
@@ -757,11 +1377,6 @@ class Renderer:
         referenzierten Karte), Symbole ihren sym_*-Key. Gemeinsame Quelle für
         Zeichnen (draw_card) und Zeilenzählung (_count_effect_lines)."""
         folge_list = getattr(card, 'folgekarten', [])
-        # Rote Diktatur: Beschlagnahmung-Eintrag live ausblenden wenn kein ∞-Ziel.
-        if getattr(card, 'raeterepublik_dynamic', False) and self._gs_ref is not None:
-            if self._gs_ref._beschlagnahmung_target()[0] is None:
-                folge_list = [e for e in folge_list
-                              if not (isinstance(e, tuple) and e and e[0] == 'beschlagnahmung')]
         if not folge_list or card.card_type == CT_RESOURCE:
             return []
         fol_col    = (200, 140, 240) if dark_bg else (150, 50, 180)
@@ -875,21 +1490,30 @@ class Renderer:
         if gid is None or gid not in KOMBI_GROUPS:
             return []
         kombi_col = (255, 170, 120) if dark_bg else (185, 70, 20)
-        formel = KOMBI_GROUPS[gid].get('formel')
-        if not formel:
-            mnames = [TCard(INSERT_CARD_DATA.get(k, {}).get('name', k))
-                      for k in KOMBI_GROUPS[gid]['members']]
-            dnames = [TCard(INSERT_CARD_DATA.get(e[0], {}).get('name', e[0]))
-                      for e in KOMBI_GROUPS[gid]['folgekarten']
-                      if e and e[0] in INSERT_CARD_DATA]
-            formel = " + ".join(mnames) + " = " + " + ".join(dnames)
-        formel = TCard(formel)
+        teile = KOMBI_GROUPS[gid].get('formel_teile')
+        if not teile:
+            # Fallback ohne Kurznamen: volle Kartennamen, aber ebenfalls mit
+            # Kartenverweis – die Zeile bleibt damit auch hier hoverbar.
+            teile = []
+            for i, k in enumerate(KOMBI_GROUPS[gid]['members']):
+                if i:
+                    teile.append('+')
+                teile.append((INSERT_CARD_DATA.get(k, {}).get('name', k), k))
+            teile.append('=')
+            for i, e in enumerate([e for e in KOMBI_GROUPS[gid]['folgekarten']
+                                   if e and e[0] in INSERT_CARD_DATA]):
+                if i:
+                    teile.append('+')
+                teile.append((INSERT_CARD_DATA[e[0]].get('name', e[0]), e[0]))
         segments = []
-        for tok in re.split(r'(\s\+\s|\s=\s)', formel):
-            if tok in (' + ', ' = '):
-                segments.append([tok, kombi_col, 'sym_kombi'])
-            elif tok:
-                segments.append([tok, kombi_col, None])
+        for tok in teile:
+            if isinstance(tok, str):
+                segments.append([f' {tok} ', kombi_col, 'sym_kombi'])
+            else:
+                # Kartenverweis: Hover zeigt die gemeinte Karte (Projektion),
+                # genau wie ein Kartenname in einer Folgekarten-Zeile.
+                label, key = tok
+                segments.append([TCard(label), kombi_col, 'cardref:' + key])
         return segments
 
     def _kombi_wrapped_lines(self, card, dark_bg, font, max_w):
@@ -909,6 +1533,13 @@ class Renderer:
             self._blit_fx_segments(line, x, line_bottom, font, card, max_w)
         return n * line_h
 
+    # Zeilenäquivalent, das der Vorratswechsel-Pfeil unten in der Kartenmitte
+    # belegt (Pfeil + Preiskreise, s. draw_slots). Ohne diese Reservierung
+    # liefen ihm die Produktkreise hinein: gemessen blieben bei „Bankraub" und
+    # „Präzisionszugriff" (7 Produkteinheiten = 2 Kreisreihen) nur 38 px frei,
+    # der Pfeil braucht rund 60.
+    SWITCH_ARROW_LINES = 3
+
     def _count_effect_lines(self, card, eff_w=None, s=1):
         """Zählt die Effekt-Textzeilen unten auf der Karte (muss mit dem
         bottom_line-Zeichenblock in draw_card übereinstimmen). Dient nur der
@@ -916,15 +1547,19 @@ class Renderer:
         if card.card_type == CT_RESOURCE:
             return 0
         n = 0
+        if getattr(card, 'gegenkarte_key', None) is not None:
+            n += self.SWITCH_ARROW_LINES
+        # 'erleuchtung' fehlt hier bewusst: „alle Karten sichtbar" ist zum
+        # Flag-Chip geworden und belegt unten keine Zeile mehr.
         if getattr(card, 'extra', None) in (
-                'erleuchtung', 'erleuchtung_discard', 'swap_io', 'wissen_floor_20'):
+                'erleuchtung_discard', 'swap_io', 'wissen_floor_20'):
             n += 1
         if getattr(card, 'extra', None) is not None and card.extra.startswith('boost_uses'):
             n += 1
         if card.name in ('Prophet', 'Großer Seher'):
             n += 1
         if getattr(card, 'vertreibt_erleuchtung', False):
-            n += 1
+            n += 2      # „Entfernt Seher" + „Vertreibt … Erleuchtungen"
         if getattr(card, 'verdacht_razzia', False):
             n += 1
         if getattr(card, 'polizei_bedingung', False):
@@ -936,12 +1571,12 @@ class Renderer:
             n += 1
         if getattr(card, 'statisch', False):
             n += 2
-        if getattr(card, 'mond_danger', False):
-            n += 2
+        if getattr(card, 'mond_danger', False) and not getattr(card, 'tödlich', False):
+            n += 1
         if getattr(card, 'unsägliches_verlangen', False):
             n += 1
         danger_mods = getattr(card, 'danger_mods', [])
-        if danger_mods and not getattr(card, 'mond_danger', False):
+        if danger_mods:
             n += 1 if self._danger_mods_collapse_text(danger_mods) else len(danger_mods)
         ungenutzt_mods = getattr(card, 'ungenutzt_danger_mods', [])
         if ungenutzt_mods:
@@ -991,6 +1626,122 @@ class Renderer:
                             [(cx - r, cy - 2 * scale), (cx - r + 6 * scale, cy + 4 * scale),
                              (cx - r + 1 * scale, cy - 6 * scale)])
 
+    def _draw_swap_handle(self, rect, alpha, arrow_col, dot_col, scale=1.0,
+                          kosten=1):
+        """Tauschgriff in der Lücke zwischen den Kartenreihen: ▲▼ plus so viele
+        Kontaktpunkte, wie der Tausch kostet.
+
+        Der Preis wird gezählt, nicht geschrieben: eine Ziffer in dieser 25px
+        hohen Lücke wäre kaum lesbar, drei Punkte sind auf einen Blick von einem
+        zu unterscheiden. `kosten` kommt aus GameState.SWAP_KONTAKT_KOSTEN –
+        das Preisschild kann damit nicht vom tatsächlichen Preis abdriften.
+
+        Wird auf eine eigene Alphafläche gezeichnet statt direkt auf den
+        Bildschirm – nur so lässt sich der Griff im Ruhezustand fast unsichtbar
+        halten und beim Hovern aufblenden (pygame.draw kennt keinen globalen
+        Alphawert)."""
+        surf = pygame.Surface((rect.width, rect.height), pygame.SRCALPHA)
+        cx   = rect.width // 2
+        cy   = rect.height // 2
+        a    = max(0, min(255, int(alpha)))
+        col  = (arrow_col[0], arrow_col[1], arrow_col[2], a)
+        h    = max(4, int(round(7 * scale)))    # halbe Pfeilhöhe
+        w    = max(3, int(round(5 * scale)))    # halbe Pfeilbreite
+        # ▲ links, ▼ rechts – zusammen lesen sie sich als ein Tauschsymbol.
+        ax = cx - 14
+        pygame.draw.polygon(surf, col,
+                            [(ax, cy - h), (ax - w, cy + h), (ax + w, cy + h)])
+        bx = cx - 2
+        pygame.draw.polygon(surf, col,
+                            [(bx, cy + h), (bx - w, cy - h), (bx + w, cy - h)])
+        # Preisschild: ein Kontaktpunkt je Kontakt, als Gruppe rechts der Pfeile
+        # zentriert. Bei gesperrtem Griff grau wie die Pfeile, damit der Griff
+        # nicht fälschlich bezahlbar aussieht.
+        r_dot = max(3, int(round(4 * scale)))
+        n_dot = max(1, int(kosten))
+        step  = 2 * r_dot + max(2, int(round(2 * scale)))
+        dx0   = cx + 15 - (n_dot - 1) * step // 2
+        for d in range(n_dot):
+            pygame.draw.circle(surf, (dot_col[0], dot_col[1], dot_col[2], a),
+                               (dx0 + d * step, cy), r_dot)
+        self.screen.blit(surf, rect.topleft)
+
+    def draw_swap_handles(self, gs):
+        """Die sechs Tauschgriffe. Sammelt zugleich `swap_arrow_rects` für den
+        Klick-Handler (analog zu switch_arrow_rects).
+
+        Zeichnet nur, wo ein Griff überhaupt etwas bedeutet: bei leerem Paar
+        oder laufender Animation bliebe er ohne Bezug und würde flackern."""
+        self.swap_arrow_rects = []
+        raw_mx, raw_my = pygame.mouse.get_pos()
+        mx = int((raw_mx - self._display_ox) / self._display_scale)
+        my = int((raw_my - self._display_oy) / self._display_scale)
+        tsec = pygame.time.get_ticks() / 1000.0
+
+        for i in range(SLOT_COUNT // 2):
+            reason = gs.swap_blocked_reason(i)
+            if reason in ('busy', 'leer', 'ungueltig'):
+                continue
+            rect = pygame.Rect(SLOT_X[i] + (CARD_W - SWAP_HANDLE_W) // 2,
+                               SWAP_GAP_TOP, SWAP_HANDLE_W, SWAP_HANDLE_H)
+            hovered = rect.collidepoint(mx, my)
+            frei    = reason is None
+            if frei:
+                col, dot = _SWAP_ARROW, RESOURCE_COLORS['kontakt']
+                alpha = 255 if hovered else 62
+                scale = (1.0 + 0.10 * math.sin(tsec * 5.0)) if hovered else 1.0
+                self.swap_arrow_rects.append((rect, i))
+            else:
+                col, dot = _SWAP_GREY, _SWAP_GREY
+                alpha = 150 if hovered else 34
+                scale = 1.0
+            self._draw_swap_handle(rect, alpha, col, dot, scale=scale,
+                                   kosten=gs.SWAP_KONTAKT_KOSTEN)
+            if hovered:
+                self._swap_hover = (rect, i, reason)
+
+    def draw_swap_tooltip(self, gs):
+        """Erklärbox zum gehoverten Tauschgriff. Läuft am Ende von draw(),
+        damit sie über den Karten liegt."""
+        hov = getattr(self, '_swap_hover', None)
+        self._swap_hover = None
+        if hov is None:
+            return
+        rect, i, reason = hov
+        j = gs.swap_partner(i)
+        if reason is None:
+            text = T('swap_tip', n=abs(j - i), k=gs.SWAP_KONTAKT_KOSTEN)
+            sp   = gs.slots[i]
+            if sp is not None and sp.face_down:
+                text += ' ' + T('swap_tip_blind')
+        else:
+            text = {
+                'kontakt':   T('swap_no_kontakt', k=gs.SWAP_KONTAKT_KOSTEN),
+                'auswahl':   T('swap_no_auswahl'),
+                'fixplatz':  T('swap_no_fixplatz'),
+                'schließer': T('swap_no_schließer'),
+            }.get(reason, '')
+        if not text:
+            return
+        box_w  = 325
+        lines  = self._wrap_text(text, self.font_small, box_w - 16, max_lines=8)
+        line_h = self.font_small.get_height() + 2
+        box_h  = len(lines) * line_h + 12
+        bx = max(4, min(rect.centerx - box_w // 2, WIDTH - box_w - 6))
+        by = rect.bottom + 8
+        if by + box_h > HEIGHT:
+            by = rect.y - box_h - 8
+        bg = pygame.Surface((box_w, box_h), pygame.SRCALPHA)
+        bg.fill((20, 18, 24, 238))
+        self.screen.blit(bg, (bx, by))
+        pygame.draw.rect(self.screen, (210, 190, 120),
+                         (bx, by, box_w, box_h), 1, border_radius=4)
+        ty = by + 6
+        for ln in lines:
+            s = self.font_small.render(ln, True, (236, 230, 220))
+            self.screen.blit(s, (bx + 8, ty))
+            ty += line_h
+
     def _draw_choice_resources(self, edukt, ox, cy, area_w, r):
         """Horizontale Reihe reiner Ressourcenkreise ohne Betrag (ct_choice)."""
         if not edukt:
@@ -1021,6 +1772,25 @@ class Renderer:
         pygame.draw.polygon(self.screen, col,
                             [(rx, ay - head), (rx - 7, ay + 3), (rx + 7, ay + 3)])
 
+    def _register_choice_titleref(self, half, tx, ty, surf, card_rect):
+        """Eine Titelzeile einer Wahlkarten-Hälfte hoverbar machen (Projektion
+        der dahinterliegenden Option). `half` ist choice_top/choice_bottom, der
+        Schlüssel ist der Kartenname aus BASE_OPTION_DATA – make_preview_card
+        löst ihn auf. Mehrzeilige Titel bekommen je Zeile ein Rect; die
+        Kette bleibt trotzdem eine, weil beide auf dieselbe Grundkarte zeigen.
+
+        STRENG (letztes Tupelglied): die Vorschau fällt, sobald der Zeiger den
+        Titel verlässt. Auf einer Wahlkarte gehört die ganze Fläche zu einer der
+        beiden Hälften – bliebe die Vorschau am Kartenrect hängen, verdeckte die
+        Projektion des oberen Titels noch die untere Hälfte, die man gerade
+        ansehen will."""
+        name = (half or {}).get('name')
+        if not name:
+            return
+        self._card_ref_rects.append(
+            (pygame.Rect(tx, ty, surf.get_width(), surf.get_height()),
+             name, card_rect, True))
+
     def _draw_choice_card(self, card, x, y, w, h, scale_x, selected_order, in_overlay=False):
         """ct_choice: große Titel oben/unten, Ressourcenkreise ohne Zahlen links,
         langer Doppelpfeil rechts, Hover-Highlight je Hälfte. Im Stapel-Overlay
@@ -1050,12 +1820,17 @@ class Renderer:
         midy = y + h // 2
 
         # ── Oberer Titel ─────────────────────────────────────────────────
+        # Beide Titel sind hoverbar und projizieren die Karte, die aus dieser
+        # Hälfte würde – eine Wahlkarte hat also ZWEI Vorschauen. Ohne sie
+        # müsste man raten, welche Kosten und Erträge hinter dem Namen stecken;
+        # die Ressourcenkreise zeigen nur die Edukt-ARTEN, keine Mengen.
         top_lines = self._wrap_text(TCard(card.choice_top.get('name', '')),
                                     big, eff_w - 12, max_lines=2)
         ty = y + 6
         for ln in top_lines:
             s = big.render(ln, True, TEXT_DARK)
             self.screen.blit(s, (ox + 6, ty))
+            self._register_choice_titleref(card.choice_top, ox + 6, ty, s, rect)
             ty += s.get_height() + 1
         top_title_bot = ty + 2
 
@@ -1068,6 +1843,7 @@ class Renderer:
         for ln in bot_lines:
             s = big.render(ln, True, TEXT_DARK)
             self.screen.blit(s, (ox + 6, ty))
+            self._register_choice_titleref(card.choice_bottom, ox + 6, ty, s, rect)
             ty += lh
         bot_title_top = bot_title_y - 4
 
@@ -1093,6 +1869,9 @@ class Renderer:
     def draw_card(self, card, x, y, selected_order=0, affordable=True,
                   highlight_danger=False, w=CARD_W, h=CARD_H, scale_x=1.0, bpm=90, pulse_lift=10,
                   in_overlay=False):
+        # Besitzer-Rect für alle Hover-Refs dieser Karte (Anker der Projektionskette).
+        self._cur_card_rect = pygame.Rect(x + (w - max(2, int(w * scale_x))) // 2,
+                                          y, max(2, int(w * scale_x)), h)
         if card.card_type == CT_CHOICE:
             self._draw_choice_card(card, x, y, w, h, scale_x, selected_order,
                                    in_overlay=in_overlay)
@@ -1124,6 +1903,17 @@ class Renderer:
                 bg = CARD_GOD_BG
         elif getattr(card, 'schwarzer_spiegel', False):
             bg = (0, 0, 0)
+            dark_bg = True
+        # Leiden vor der immer_sichtbar-Regel abfangen: Wunden und Anfälle
+        # tragen ihre eigene Farbe statt des passiven Grüns.
+        elif getattr(card, 'schwarze_wunde', False):
+            bg = CARD_BG_SCHWARZE_WUNDE
+            dark_bg = True
+        elif getattr(card, 'ist_wunde', False):
+            bg = CARD_BG_WUNDE
+            dark_bg = True
+        elif getattr(card, 'insert_key', None) == 'schwaecheanfall':
+            bg = CARD_BG_SCHWAECHEANFALL
             dark_bg = True
         elif not affordable and card.card_type != CT_RESOURCE and not getattr(card, 'immer_sichtbar', False):
             bg = CARD_BG_UNAFFORDABLE
@@ -1227,14 +2017,10 @@ class Renderer:
                     _sc = RESOURCE_COLORS.get(_spi_res, (150, 150, 150))
                     tag_specs.append((f'benutzt_auf_{_spi_res}',
                                       f"✓ {TCard(RES_NAMES.get(_spi_res, _spi_res))}", _sc))
-        # „m Zug/Züge": ersetzt die früheren zwei Chips GANZER ZUG und push(N+1).
-        # m = eigener Zug + automatische Zusatzbestätigungen. Parametrisch,
-        # deshalb hier gebaut statt über FLAG_DISPLAY.
-        _zuege = getattr(card, 'zuege', 0)
-        if _zuege >= 1:
-            _zcol = (210, 160, 90) if dark_bg else (160, 100, 20)
-            _wort = T('zug_singular') if _zuege == 1 else T('zug_plural')
-            tag_specs.append(('zuege', f"{_zuege} {_wort}", _zcol))
+        # Der frühere Chip „m Zug/Züge" ist entfallen: die Zugkosten stehen als
+        # Effektzeile am Nutzungs-Viertelkreis (cards.derive_effekte, Schlüssel
+        # card_fx_zug/card_fx_zuege). Zweimal dieselbe Zahl auf einer Karte war
+        # eine zu viel; der Tooltip hängt jetzt an der Zeile ('effekt:zuege').
         # Folgekarten werden NICHT als Tag angezeigt, sondern als Textzeile
         # unten auf der Karte (im bottom_line-Bereich, s.u.).
         dtag_col = (170, 195, 235) if dark_bg else (50, 80, 160)
@@ -1301,7 +2087,14 @@ class Renderer:
             rows_in_n  = _io_rows(total_in,  n_in_items,  False)
             rows_out_n = _io_rows(total_out, n_out_items, False)
             avail      = fx_bottom - (y + header_h)
-            compact_io = (rows_in_n + rows_out_n) * row_px_n + int(8*s) > avail
+            # Voraussetzungskreise sitzen MITTIG AUF der Trennlinie und ragen
+            # damit je req_r nach oben ins Edukt und nach unten ins Produkt.
+            # Beides muss hier eingerechnet werden, sonst überlappen sie (die
+            # Klammern unten garantierten bisher nur ~10 px bzw. ~5 px Luft).
+            req_list = getattr(card, 'requirements', None) or []
+            req_r    = self._small_circle_dims()[0] if req_list else 0
+            compact_io = ((rows_in_n + rows_out_n) * row_px_n
+                          + 2 * req_r + int(8*s) > avail)
 
             rows_in  = _io_rows(total_in,  n_in_items,  compact_io)
             rows_out = _io_rows(total_out, n_out_items, compact_io)
@@ -1311,9 +2104,9 @@ class Renderer:
             out_h    = rows_out * row_px
             PAD      = int(10*s)
             default_mid = y + header_h + (fx_bottom - (y + header_h) - int(10*s)) // 2
-            mid_y = max(default_mid, y + header_h + in_h + PAD * 2)
-            mid_y = min(mid_y, fx_bottom - out_h - PAD)
-            mid_y = max(mid_y, y + header_h + PAD)
+            mid_y = max(default_mid, y + header_h + in_h + PAD * 2 + req_r)
+            mid_y = min(mid_y, fx_bottom - out_h - PAD - req_r)
+            mid_y = max(mid_y, y + header_h + PAD + req_r)
         else:
             compact_io = False
             fx_h = 0
@@ -1324,6 +2117,13 @@ class Renderer:
             pygame.draw.line(self.screen, div_col,
                              (ox + int(8*s), mid_y), (ox + eff_w - int(8*s), mid_y),
                              max(1, int(2*s)))
+            # Voraussetzungen SITZEN auf der Linie (Perlen auf einer Schnur) –
+            # sie werden nach dem Strich gezeichnet, damit er hinter ihnen
+            # durchläuft und die Zugehörigkeit sofort lesbar ist.
+            if req_list:
+                self.draw_requirement_line(card, req_list, ox + eff_w // 2, mid_y,
+                                           max_w=eff_w - int(16*s),
+                                           text_col=text_col)
 
         if card.card_type == CT_RESOURCE:
             cx = ox + eff_w // 2
@@ -1375,18 +2175,6 @@ class Renderer:
                 self.draw_resource_group(eff_out_list, ox + eff_w // 2, output_cy,
                                          max_w=eff_w - 16, max_h=output_max_h * 2,
                                          small=compact_io, card=card, side='produkt')
-                if (getattr(card, 'raeterepublik_dynamic', False)
-                        and not eff_out_list and self._gs_ref is not None):
-                    _lt = getattr(card, 'leer_text', '')
-                    if _lt:
-                        _lt_lines = self._wrap_text(TCard(_lt), self.font_tiny,
-                                                    eff_w - int(16*s), max_lines=4)
-                        _lt_col = (155, 140, 140)
-                        _lt_y = output_cy - (len(_lt_lines) * int(14*s)) // 2
-                        for _ll in _lt_lines:
-                            _ls = self.font_tiny.render(_ll, True, _lt_col)
-                            self.screen.blit(_ls, (ox + int(8*s), _lt_y))
-                            _lt_y += int(14*s)
 
             # Effekttext: im kompakten Modus kleiner schreiben → mehr Platz,
             # mehr Zeichen passen rein (font_tiny wird für diesen Block ersetzt).
@@ -1394,200 +2182,83 @@ class Renderer:
             if compact_io:
                 self.font_tiny = self.font_micro
 
-            bottom_line = y + h - int(20*s)
-            if card.extra == 'erleuchtung':
-                surf = self.font_tiny.render(T('card_fx_erleuchtung'), True, erl_col)
-                self.screen.blit(surf, (ox + int(5*s), bottom_line - int(2*s)))
-                bottom_line -= int(16*s)
-            elif card.extra == 'erleuchtung_discard':
-                surf = self.font_tiny.render(T('card_fx_erleuchtung_discard'), True, erl_col)
-                self.screen.blit(surf, (ox + int(5*s), bottom_line - int(2*s)))
-                bottom_line -= int(16*s)
-            elif card.extra == 'swap_io':
-                swap_col = (160, 200, 240) if dark_bg else (30, 80, 160)
-                surf = self.font_tiny.render(
-                    T('card_fx_swap_io'), True, swap_col)
-                self.screen.blit(surf, (ox + int(5*s), bottom_line - int(2*s)))
-                bottom_line -= int(16*s)
-            elif card.extra == 'wissen_floor_20':
-                wis_col = (100, 180, 255) if dark_bg else (30, 80, 200)
-                surf = self.font_tiny.render(T('card_fx_wissen_floor'), True, wis_col)
-                self.screen.blit(surf, (ox + int(5*s), bottom_line - int(2*s)))
-                bottom_line -= int(16*s)
-            elif card.extra is not None and card.extra.startswith('boost_uses'):
-                # Eingespielter Ablauf / Bewährtes Vorgehen: +N Nutzungen für eine
-                # gewählte Option (N spiegelt die tatsächliche Boost-Menge, siehe
-                # gamestate: boost_uses2 = +5 in der Standardfassung, +2 in TEST).
-                try:
-                    _bn = int(card.extra[len('boost_uses'):])
-                except ValueError:
-                    _bn = 1
-                if not config.TESTVERSION and card.extra == 'boost_uses2':
-                    _bn = 5
-                boost_col = (150, 210, 170) if dark_bg else (30, 110, 60)
-                _bk = 'card_fx_boost_use' if _bn == 1 else 'card_fx_boost_uses'
-                surf = self.font_tiny.render(T(_bk, n=_bn), True, boost_col)
-                self.screen.blit(surf, (ox + int(5*s), bottom_line - int(2*s)))
-                bottom_line -= int(16*s)
-
-            if getattr(card, 'vertreibt_erleuchtung', False):
-                vert_col = (160, 120, 200) if dark_bg else (90, 50, 160)
-                surf = self.font_tiny.render(T('card_fx_vertreibt_erl'), True, vert_col)
-                self.screen.blit(surf, (ox + int(5*s), bottom_line - int(2*s)))
-                bottom_line -= int(16*s)
+            # ── Ausgänge + Effekte (datengetrieben) ──────────────────────────
+            # Zuerst die beiden Viertelkreise mit den Ecksymbolen, dann die
+            # Effektzeilen aus card.effekte, jede per Linie an den Viertelkreis
+            # ihrer Herkunft angebunden. Erst darunter läuft der alte
+            # if-Block weiter (Folgekarten-Detailzeile, Razzia-Formel,
+            # Knochenverwertung, Seher, Mond) – der deckt Dinge ab, die das
+            # Modell noch nicht kennt.
+            # Auch in Auswahl-Overlays (Ferne Zukunft, Archiv): dort will man
+            # die Folgen einer Karte genauso lesen und weiterverfolgen können
+            # wie auf dem Brett – ohne Effektzeilen gäbe es dort keine
+            # Kartennamen zum Hovern und damit keine Projektionsketten.
+            _ausgaenge_an = (card.card_type != CT_RESOURCE)
+            bottom_line   = y + h - int(20*s)
+            if _ausgaenge_an:
+                # REIHENFOLGE: erst die Effektzeilen MIT ihren Verbindungslinien,
+                # danach die Viertelkreise obendrauf. So enden die Linien optisch
+                # am Kreisrand, statt ihn zu durchschneiden.
+                _zentren    = self._ausgang_zentren(ox, y, eff_w, h, s)
+                # Der Block liegt UNTEN an und wächst nach oben; die Breite je
+                # Zeile richtet sich danach, wie viel der Viertelkreis auf ihrer
+                # Höhe noch wegnimmt. Deshalb hier kein pauschaler Abstand mehr.
+                bottom_line  = y + h - int(4 * s)
+                # Ein Ersetzt-Ausgang schreibt den Namen der Ersatzkarte unten
+                # mittig hin (_draw_ausgang_ecken). Dafür muss hier Platz bleiben.
+                if self._hat_ersatz_zeile(card):
+                    bottom_line -= self.font_tiny.get_height()
+                bottom_line  = self._draw_effekt_zeilen(
+                    card, ox, y, eff_w, h, s, dark_bg, bottom_line, _zentren)
+                self._draw_ausgang_ecken(card, ox, y, eff_w, h, s, dark_bg)
+            # Alle weiteren Zeilen (Kosten, Bedingungen, Sonderblöcke) benutzen
+            # dieselbe Geometrie wie die Effektzeilen – sonst laufen sie über die
+            # Viertelkreise und den Kartenrand hinaus.
+            _fb = self._freie_breite_fn(y, eff_w, h, s)
+            # „Vertreibt anatomisch korrekte Erleuchtungen" stand hier früher
+            # als freischwebende Zeile ohne Verbindung zu einem Viertelkreis –
+            # sie sah aus wie eine Eigenschaft, ist aber eine Folge des
+            # Herausschiebens. Jetzt ein regulärer Push-off-Effekt (cards.py).
 
             if getattr(card, 'verdacht_razzia', False):
                 lv  = getattr(card, 'danger_level', 1)
                 vd  = self._verdacht_now
                 col = (220, 80, 80)
-                formula = self.font_tiny.render(
-                    f"Verdacht {vd} × Lv.{lv} / 5 = {razzia_cost(vd, lv)}", True, col)
-                self.screen.blit(formula, (ox + int(5*s), bottom_line - int(2*s)))
-                bottom_line -= int(14*s)
+                bottom_line = self._blit_fx_zeile(
+                    f"Verdacht {vd} × Lv.{lv} / 5 = {razzia_cost(vd, lv)}",
+                    col, ox, eff_w, bottom_line, _fb)
 
             if getattr(card, 'polizei_bedingung', False):
                 cond_col = (140, 200, 140) if dark_bg else (50, 120, 50)
-                surf = self.font_tiny.render(T('card_fx_polizei_bedingung'), True, cond_col)
-                self.screen.blit(surf, (ox + int(5*s), bottom_line - int(2*s)))
-                bottom_line -= int(14*s)
+                bottom_line = self._blit_fx_zeile(
+                    T('card_fx_polizei_bedingung'), cond_col, ox, eff_w, bottom_line, _fb)
 
             if getattr(card, 'knochenverwertung', False) and self._gs_ref is not None:
                 rabatt = getattr(self._gs_ref, '_knochenverwertung_rabatt', 0)
                 knochen_col = (180, 130, 90) if dark_bg else (110, 70, 25)
                 basis = next((cnt for res, cnt, _ in card.inputs if res == 'kultist'), 0)
                 akt   = max(0, basis - rabatt)
-                surf = self.font_tiny.render(
+                bottom_line = self._blit_fx_zeile(
                     T('card_fx_knochenverwertung', rabatt=rabatt, akt=akt),
-                    True, knochen_col)
-                self.screen.blit(surf, (ox + int(5*s), bottom_line - int(2*s)))
-                bottom_line -= int(14*s)
+                    knochen_col, ox, eff_w, bottom_line, _fb)
 
-            if (getattr(card, 'danger_for', None) == 'reliquie'
-                    and not getattr(card, 'is_raecher', False)):
-                lv = getattr(card, 'danger_level', 1)
-                rel_col = (210, 130, 220) if dark_bg else (140, 50, 170)
-                surf = self.font_tiny.render(
-                    T('card_fx_raecher_spawn', lv=lv), True, rel_col)
-                self.screen.blit(surf, (ox + int(5*s), bottom_line - int(2*s)))
-                bottom_line -= int(14*s)
-
-            if getattr(card, 'statisch', False) or getattr(card, 'schwindend', False):
-                lv = getattr(card, 'danger_level', 1)
-                lines = []
-                if getattr(card, 'schwindend', False):
-                    schw_col = (140, 210, 160) if dark_bg else (30, 120, 60)
-                    lines.append((T('card_fx_genutzt_gefahr'), schw_col))
-                if getattr(card, 'statisch', False):
-                    st_col = (215, 185, 125) if dark_bg else (130, 80, 20)
-                    if getattr(card, 'danger_for', None) == 'querulant':
-                        lines.append((T('card_fx_ungenutzt_verdacht_lv', lv=lv), st_col))
-                    else:
-                        lines.append((T('card_fx_ungenutzt_verdacht', lv=lv), st_col))
-                    lines.append((T('card_fx_steigt_nicht'), st_col))
-                for ln, col in reversed(lines):
-                    surf = self.font_tiny.render(ln, True, col)
-                    self.screen.blit(surf, (ox + int(5*s), bottom_line - int(2*s)))
-                    bottom_line -= int(13*s)
-
-            # Mond-Gefahr: eigener Push-off-Block statt der generischen (ohne
-            # Präfix irreführenden) danger_mods-Zeile. Nennt beide Effekte –
-            # die Schwäche/Verletzung-Senkung UND das sonst unbeschriftete
-            # Mond-Upgrade – jeweils als „Ungenutzt:"-Folge.
-            if getattr(card, 'mond_danger', False):
-                lv        = getattr(card, 'danger_level', 1)
-                mond_good = (140, 210, 160) if dark_bg else (30, 120, 60)
-                mond_bad  = (220, 60, 60)
-                for ln, col in reversed([
-                        (T('card_fx_mond_pushoff_1', lv=lv), mond_good),
-                        (T('card_fx_mond_pushoff_2'),        mond_bad)]):
-                    surf = self.font_tiny.render(ln, True, col)
-                    self.screen.blit(surf, (ox + int(5*s), bottom_line - int(2*s)))
-                    bottom_line -= int(13*s)
+            # Mond-Gefahr: eigene Push-off-Zeile für das sonst unbeschriftete
+            # Mond-Upgrade. (Die frühere Schwäche-/Verletzungs-Senkung ist
+            # entfallen, deshalb steht hier nur noch eine Zeile.) Wie alle
+            # Sonderzeilen über _blit_fx_zeile – der frühere Direkt-Blit wuchs
+            # als einziger nach UNTEN und legte sich damit auf den Effektblock.
+            # Auf der tödlichen Höchststufe steht diese Zeile NICHT: dort gibt
+            # es kein Upgrade mehr, sondern den Aufprall der Götter – und
+            # daneben stünde sonst die Niederlage-Effektzeile und widerspräche
+            # ihr.
+            if (getattr(card, 'mond_danger', False)
+                    and not getattr(card, 'tödlich', False)):
+                bottom_line = self._blit_fx_zeile(
+                    T('card_fx_mond_pushoff'), (220, 60, 60),
+                    ox, eff_w, bottom_line, _fb)
 
             # Raserei (unsägliches Verlangen): Push-off-Folge unten ergänzen –
             # der mystische „Unsägliches Verlangen"-Tag erklärt den Effekt nicht.
-            if getattr(card, 'unsägliches_verlangen', False):
-                rsr_col = (225, 130, 95) if dark_bg else (170, 60, 20)
-                surf = self.font_tiny.render(T('card_fx_raserei_pushoff'), True, rsr_col)
-                self.screen.blit(surf, (ox + int(5*s), bottom_line - int(2*s)))
-                bottom_line -= int(13*s)
-
-            danger_mods = getattr(card, 'danger_mods', [])
-            if danger_mods and not getattr(card, 'mond_danger', False):
-                dmods_col    = (200, 160, 100) if dark_bg else (140, 80, 20)
-                dmods_red    = (220, 60,  60)
-                collapse = self._danger_mods_collapse_text(danger_mods)
-                if collapse:
-                    surf  = self.font_tiny.render(collapse, True, dmods_col)
-                    self.screen.blit(surf, (ox + int(5*s), bottom_line - int(2*s)))
-                    bottom_line -= int(14*s)
-                else:
-                    pushoff_prefix = (T('card_fx_pushoff_prefix') + ' '
-                                      if getattr(card, 'passiv', False) else '')
-                    for entry in danger_mods:
-                        if len(entry) == 3 and entry[1] == 'upgrade_n':
-                            dres, _, n = entry
-                            name_str = (TCard(RES_NAMES.get(dres, dres)) if dres not in ('max', 'max_res')
-                                            else TCard('Max-Ressourcengefahr' if dres == 'max_res' else 'Max-Gefahr'))
-                            label = pushoff_prefix + T('card_fx_gefahr_upgrade', name=name_str, n=n)
-                            col   = dmods_red
-                        elif len(entry) == 3 and entry[1] == 'set':
-                            dres, _, lv = entry
-                            name_str = (TCard(RES_NAMES.get(dres, dres)) if dres not in ('max', 'max_res')
-                                            else TCard('Max-Ressourcengefahr' if dres == 'max_res' else 'Max-Gefahr'))
-                            label = pushoff_prefix + T('card_fx_gefahr_set', name=name_str, lv=lv)
-                            col   = dmods_col
-                        else:
-                            dres, delta = entry[0], entry[1]
-                            name_str = (TCard(RES_NAMES.get(dres, dres)) if dres not in ('max', 'max_res')
-                                            else TCard('Max-Ressourcengefahr' if dres == 'max_res' else 'Max-Gefahr'))
-                            sign  = '+' if delta > 0 else ''
-                            label = pushoff_prefix + T('card_fx_gefahr_delta', name=name_str, sign=sign, delta=abs(delta))
-                            col   = dmods_red if delta > 0 else dmods_col
-                        surf = self.font_tiny.render(label, True, col)
-                        self.screen.blit(surf, (ox + int(5*s), bottom_line - int(2*s)))
-                        bottom_line -= int(14*s)
-
-            ungenutzt_mods = getattr(card, 'ungenutzt_danger_mods', [])
-            if ungenutzt_mods:
-                dmods_red = (220, 60, 60)
-                prefix    = T('card_fx_pushoff_prefix') + ' '
-                for entry in ungenutzt_mods:
-                    if len(entry) == 3 and entry[1] == 'upgrade_n':
-                        dres, _, n = entry
-                        name_str = (TCard(RES_NAMES.get(dres, dres)) if dres not in ('max', 'max_res')
-                                            else TCard('Max-Ressourcengefahr' if dres == 'max_res' else 'Max-Gefahr'))
-                        label = prefix + T('card_fx_gefahr_upgrade', name=name_str, n=n)
-                    elif len(entry) == 3 and entry[1] == 'set':
-                        dres, _, lv = entry
-                        name_str = (TCard(RES_NAMES.get(dres, dres)) if dres not in ('max', 'max_res')
-                                            else TCard('Max-Ressourcengefahr' if dres == 'max_res' else 'Max-Gefahr'))
-                        label = prefix + T('card_fx_gefahr_set', name=name_str, lv=lv)
-                    else:
-                        dres, delta = entry[0], entry[1]
-                        name_str = (TCard(RES_NAMES.get(dres, dres)) if dres not in ('max', 'max_res')
-                                            else TCard('Max-Ressourcengefahr' if dres == 'max_res' else 'Max-Gefahr'))
-                        sign  = '+' if delta > 0 else ''
-                        label = prefix + T('card_fx_gefahr_delta', name=name_str, sign=sign, delta=abs(delta))
-                    surf = self.font_tiny.render(label, True, dmods_red)
-                    self.screen.blit(surf, (ox + int(5*s), bottom_line - int(2*s)))
-                    bottom_line -= int(14*s)
-
-            # ── Folgekarten-Zeile(n) unten auf der Karte (Segment-basiert) ───
-            # Kein „Folgekarte:"-Prefix; jedes Symbol (↑ ↓ → × / +) ist einzeln
-            # hoverbar (sym_*-Keys), Kartennamen zeigen die Folgekarten-Detail-
-            # liste (folge_formula:-Key). × (U+00D7) statt ✕ (rendert in arial).
-            # Bricht wort-/symbolweise auf mehrere Zeilen um (bottom-verankert);
-            # mind. 4 Zeilen sind über _count_effect_lines reserviert.
-            if getattr(card, 'folgekarten', []) and card.card_type != CT_RESOURCE:
-                folge_lines = self._folge_wrapped_lines(
-                    card, dark_bg, self.font_tiny, eff_w - int(10*s))
-                if folge_lines:
-                    fh = self._blit_fx_wrapped(
-                        folge_lines, ox + int(5*s), bottom_line, self.font_tiny,
-                        card, eff_w - int(10*s))
-                    bottom_line -= fh + int(2*s)
-
             # Seher: erklärt ÜBER dem Insert-Hinweis (Folgekarten-Zeile), was die
             # eingespielte Erleuchtungs-Karte bewirkt. Bottom-verankert wie die
             # Folgekarten-Zeile darunter (Text-Unterkante auf bottom_line), damit
@@ -1595,10 +2266,8 @@ class Renderer:
             if card.name in ('Prophet', 'Großer Seher'):
                 seher_col = (200, 175, 235) if dark_bg else (110, 60, 165)
                 _sk = 'card_fx_seher_gross' if card.name == 'Großer Seher' else 'card_fx_seher_klein'
-                _sh = self.font_tiny.get_height()
-                surf = self.font_tiny.render(T(_sk), True, seher_col)
-                self.screen.blit(surf, (ox + int(5*s), bottom_line - _sh))
-                bottom_line -= _sh + int(2*s)
+                bottom_line = self._blit_fx_zeile(
+                    T(_sk), seher_col, ox, eff_w, bottom_line, _fb)
 
             # ── Kombi-Formel („a + b = d") unten auf der Karte ───────────────
             # Bricht – wie die Folgekarten-Zeile – wort-/symbolweise auf mehrere
@@ -1642,7 +2311,8 @@ class Renderer:
             by = y + int(4*s) + (int(30*s) if selected_order else 0)
             pygame.draw.circle(self.screen, (220, 140, 20), (bx + int(13*s), by + int(13*s)), int(14*s))
             pygame.draw.circle(self.screen, (255, 200, 60), (bx + int(13*s), by + int(13*s)), int(14*s), max(1, int(2*s)))
-            label = str(uses)
+            # uses=UNBEGRENZT (float('inf')) → „∞" statt der nutzlosen Zahl 'inf'.
+            label = '∞' if uses == float('inf') else str(uses)
             u_surf = self.font_uses.render(label, True, (30, 20, 5))
             self.screen.blit(u_surf, (bx + int(13*s) - u_surf.get_width() // 2,
                                       by + int(13*s) - u_surf.get_height() // 2))
@@ -1883,6 +2553,221 @@ class Renderer:
 
         return result
 
+    # ── Todesanimation ────────────────────────────────────────────────────────
+
+    def _prepare_death_visuals(self, gs, da):
+        """Einmalig, im ersten gezeichneten Frame nach dem Spielende: die
+        schuldige Karte in Original- und Goldfassung festhalten. Danach braucht
+        die Animation den Renderer-Zustand (draw_card & Co.) nicht mehr."""
+        surf = pygame.Surface((CARD_W, CARD_H), pygame.SRCALPHA)
+        old_screen  = self.screen
+        self.screen = surf
+        try:
+            # pulse_lift=0 schaltet den Herzschlag tödlicher Gefahren ab: der
+            # blittet den Bildschirm auf sich selbst und hätte offscreen keinen
+            # Sinn. Die Karte pocht ab jetzt nicht mehr, sie glüht.
+            self.draw_card(da.card, 0, 0, affordable=False, pulse_lift=0)
+        finally:
+            self.screen = old_screen
+        da.card_snapshot = surf
+        da.card_gold     = _goldify(surf)
+        # Endgröße einmal vorberechnen: ab Sekunde 4 wächst nichts mehr, und
+        # smoothscale zweier Kartenbilder je Frame wäre für den langen Rest der
+        # Animation reine Verschwendung.
+        big = (da.big_w, da.big_h)
+        da.card_big      = pygame.transform.smoothscale(da.card_snapshot, big)
+        da.card_gold_big = pygame.transform.smoothscale(da.card_gold, big)
+        da.fragments     = []
+        da.frag_pending  = list(da.geo['polygons'])
+        # Auch den Text jetzt schon setzen, nicht erst beim Knall: sonst fiele
+        # das Rendern des 76-pt-Titels samt Schatten ausgerechnet in den Frame
+        # der Explosion.
+        da.text_cache    = self._build_death_text(gs, da)
+
+    def _build_death_fragments(self, da, budget=4):
+        """Baut die Splitter-Surfaces häppchenweise. Alle maskierten Bildschirm-
+        ausschnitte in einem Frame wären ein sichtbarer Hänger; bis zur
+        Explosion in Sekunde 12,85 bleiben über 750 Frames Zeit."""
+        if not da.frag_pending:
+            return
+        cx, cy = da.geo['origin']
+        for _ in range(budget):
+            if not da.frag_pending:
+                break
+            poly  = da.frag_pending.pop()
+            verts = poly['verts']
+            xs = [v[0] for v in verts]
+            ys = [v[1] for v in verts]
+            x0 = max(0, int(min(xs)) - 1)
+            y0 = max(0, int(min(ys)) - 1)
+            x1 = min(WIDTH,  math.ceil(max(xs)) + 1)
+            y1 = min(HEIGHT, math.ceil(max(ys)) + 1)
+            w, h = x1 - x0, y1 - y0
+            if w < 2 or h < 2:
+                continue
+
+            # Splitter OHNE Alphakanal, dafür mit Colorkey: die Polygone sind
+            # schmale Keile in großen Bounding-Boxen, und ein RLE-beschleunigter
+            # Colorkey-Blit überspringt die leeren Bereiche, statt sie Pixel für
+            # Pixel durchzumischen. Alphablits kosteten hier das Dreifache.
+            # Zwei Masken statt einer, damit reines Schwarz INNERHALB des
+            # Splitters (Trennlinie, Schwarzer Spiegel) nicht mit dem Colorkey
+            # kollidiert: erst alles außerhalb auf Schwarz multiplizieren, dann
+            # außerhalb den Schlüsselton addieren.
+            local = [(v[0] - x0, v[1] - y0) for v in verts]
+            piece = pygame.Surface((w, h))
+            piece.blit(da.board_snapshot, (0, 0), (x0, y0, w, h))
+            mask = pygame.Surface((w, h))
+            pygame.draw.polygon(mask, (255, 255, 255), local)
+            piece.blit(mask, (0, 0), special_flags=pygame.BLEND_RGB_MULT)
+            mask.fill(_FRAG_COLORKEY)
+            pygame.draw.polygon(mask, (0, 0, 0), local)
+            piece.blit(mask, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+            piece.set_colorkey(_FRAG_COLORKEY, pygame.RLEACCEL)
+            # SDL baut die RLE-Tabelle erst beim ersten echten Blit, und zwar
+            # je Quelle/Ziel-Paar neu (ein Aufwärmen auf einer Nebensurface
+            # bringt nichts, das wurde gemessen). Für 200 Splitter sind das
+            # zusammen ~30 ms, die ungewärmt ausgerechnet im Frame der Explosion
+            # anfielen. Also gleich auf den ECHTEN Zielbildschirm blitten: der
+            # Aufrufer malt unmittelbar danach den Brett-Schnappschuss darüber,
+            # zu sehen ist von der Vorwärmung nichts.
+            self.screen.blit(piece, (x0, y0))
+
+            # Flugrichtung: Bildmitte → Schwerpunkt des Splitters
+            dx = poly['centroid'][0] - cx
+            dy = poly['centroid'][1] - cy
+            d  = math.hypot(dx, dy)
+            if d < 1e-3:
+                dx, dy = 1.0, 0.0
+            else:
+                dx, dy = dx / d, dy / d
+            da.fragments.append((piece, x0, y0, dx, dy, poly.get('launch', 0.0)))
+
+    def draw_death_anim(self, gs):
+        """Zeichnet einen Frame der Niederlagen-Animation. Das Spielbrett ist
+        dabei ein eingefrorener Schnappschuss – ab dem Spielende bewegt sich
+        nur noch, was hier gezeichnet wird."""
+        da = gs.death_anim
+        # MUSS vor dem Brett-Blit stehen: die Splitterfertigung wärmt ihre
+        # RLE-Tabellen auf self.screen vor, und diese Kritzeleien werden von
+        # der nächsten Zeile restlos übermalt.
+        self._build_death_fragments(da)
+
+        if not da.exploded():
+            self.screen.blit(da.board_snapshot, (0, 0))
+            self._draw_death_cracks(da)
+        else:
+            # Reihenfolge ist hier der ganze Trick: Schwarz, darauf die fertige
+            # Schrift, DARÜBER erst die Splitter. Der Text erscheint dadurch
+            # nicht – er lag die ganze Zeit hinter dem Brett und wird von den
+            # wegfliegenden Scherben freigelegt.
+            self.screen.fill((0, 0, 0))
+            self._draw_death_text(gs, da)
+            if da.burst_over():
+                da.fragments = []          # draußen – Speicher freigeben
+            else:
+                for surf, x0, y0, dx, dy, launch in da.fragments:
+                    off = da.burst_offset(launch)
+                    self.screen.blit(surf, (int(x0 + dx * off), int(y0 + dy * off)))
+
+        self._draw_death_card(da)
+
+    def _draw_death_cracks(self, da):
+        """Die Risse wachsen von der Kartenkante nach außen. Was noch hinter der
+        Karte liegt, wird zwar mitgezeichnet, aber gleich darauf von der Karte
+        selbst verdeckt – deshalb `vis_*` statt `tree_dist_*`: die Front startet
+        bei 0 an der Kartenkante und muss nicht erst dahinter hervorkriechen."""
+        front = da.crack_front()
+        if front is None:
+            return
+        col = da.line_color()
+        for seg in da.geo['segments']:
+            v0, v1 = seg['vis_start'], seg['vis_end']
+            if front <= v0:
+                continue
+            frac   = min(1.0, (front - v0) / max(v1 - v0, 0.1))
+            x0, y0 = seg['p0']
+            x1, y1 = seg['p1']
+            pygame.draw.line(self.screen, col, (int(x0), int(y0)),
+                             (int(x0 + (x1 - x0) * frac),
+                              int(y0 + (y1 - y0) * frac)), seg['width'])
+
+    def _draw_death_card(self, da):
+        x, y = da.card_pos()
+        x, y = int(x), int(y)
+        w, h = da.card_size()
+        f    = da.glow_f()
+        if (w, h) == (da.big_w, da.big_h):
+            plain, gold = da.card_big, da.card_gold_big
+        else:
+            plain = pygame.transform.smoothscale(da.card_snapshot, (w, h))
+            gold  = pygame.transform.smoothscale(da.card_gold, (w, h))
+        if f > 0.01:
+            self._draw_death_glow(x, y, w, h, f)
+        self.screen.blit(plain, (x, y))
+        if f > 0.004:
+            # Überblendung Original → Goldfassung; beide haben denselben
+            # Alphakanal, das Ergebnis ist eine saubere Farbinterpolation.
+            gold.set_alpha(int(255 * f))
+            self.screen.blit(gold, (x, y))
+
+    def _draw_death_glow(self, x, y, w, h, f):
+        margin = 26
+        surf = pygame.Surface((w + margin * 2, h + margin * 2), pygame.SRCALPHA)
+        for i in range(margin, 0, -1):
+            a  = int((150 * (1 - i / margin) ** 2 + 10) * f)
+            gr = pygame.Rect(margin - i, margin - i, w + i * 2, h + i * 2)
+            pygame.draw.rect(surf, deathanim.GOLD + (a,), gr, 2,
+                             border_radius=6 + i)
+        self.screen.blit(surf, (x - margin, y - margin))
+
+    def _draw_death_text(self, gs, da):
+        """Niederlagenspruch groß über der Karte, Tastenhinweis darunter."""
+        if not da.text_visible():
+            return
+        for surf, x, y in da.text_cache:
+            self.screen.blit(surf, (x, y))
+
+    def _build_death_text(self, gs, da):
+        """Textbilder einmalig bauen und fertig positioniert ablegen. Font-
+        Rendern, Zeilenumbruch und Schattenwurf jeden Frame neu kosteten 6 ms –
+        über die Hälfte des Frame-Budgets für eine Anzeige, die sich nur in
+        ihrer Deckkraft ändert."""
+        title  = self.font_death_title.render(T('lose_title'), True, (230, 60, 60))
+        flavor = TCard(GAME_OVER_TEXTS.get(getattr(gs, 'game_over_danger', None),
+                                           GAME_OVER_TEXTS['default']))
+        lines  = [self.font_death_text.render(l, True, (240, 200, 200))
+                  for l in self._wrap_text(flavor, self.font_death_text,
+                                           WIDTH - 300, max_lines=3)]
+        gap_title, gap_line = 24, 10
+        total = (title.get_height() + gap_title
+                 + sum(s.get_height() for s in lines)
+                 + gap_line * max(0, len(lines) - 1))
+
+        out = []
+        y = max(20, (da.target_y - 40 - total) / 2)
+        for i, s in enumerate([title] + lines):
+            out.append(self._death_text_item(s, y))
+            y += s.get_height() + (gap_title if i == 0 else gap_line)
+        out.append(self._death_text_item(
+            self.font_death_hint.render(T('lose_hint'), True, TEXT_DIM),
+            da.target_y + da.big_h + 56))
+        return out
+
+    def _death_text_item(self, surf, y):
+        """Zeile mit schwarzem Schlagschatten in EIN Bild backen und zentriert
+        positionieren. Der Schatten trägt, solange noch Splitter über der
+        Schrift hinwegfliegen."""
+        pad = 4
+        out = pygame.Surface((surf.get_width() + pad * 2,
+                              surf.get_height() + pad * 2), pygame.SRCALPHA)
+        shadow = surf.copy()
+        shadow.fill((0, 0, 0, 255), special_flags=pygame.BLEND_RGBA_MULT)
+        for dx, dy in ((-2, 0), (2, 0), (0, -2), (0, 2), (3, 3)):
+            out.blit(shadow, (pad + dx, pad + dy))
+        out.blit(surf, (pad, pad))
+        return (out, (WIDTH - out.get_width()) // 2, int(y) - pad)
+
     def _draw_info_destroy_anim(self, sprite):
         """Partikel-Burst für InfoCardSprite (Runde-1-Infokarte)."""
         t     = sprite.destroy_t
@@ -1903,7 +2788,8 @@ class Renderer:
     # ── Slot-Overlays ─────────────────────────────────────────────────────────
 
     def draw_locked_overlay(self, slot_idx, x, y):
-        n = self._slot_thresholds[slot_idx]
+        n = (self._gs_ref._effective_slot_threshold(slot_idx) if self._gs_ref is not None
+             else self._slot_thresholds[slot_idx])
         if n <= 0:
             return
         if n <= 6:
@@ -1936,25 +2822,27 @@ class Renderer:
             return
         x, y = WEITERE_X, WEITERE_Y
         n    = len(gs.weitere_optionen_pile)
-        morgengrauen = gs.morgengrauen_phase()
-        if gs.weitere_viewing is not None:
+        # Der Kultisten-Blick ist gesperrt, sobald Mischen nichts mehr ändern
+        # kann (Reststapel ≤ gezeigte Kartenzahl) oder im Morgengrauen.
+        gesperrt = not gs.kultisten_blick_moeglich()
+        if gs.weitere_viewing is not None or gs.ferne_wahl is not None:
             rect = pygame.Rect(x, y, CARD_W, CARD_H)
             pygame.draw.rect(self.screen, (55, 48, 68), rect, border_radius=8)
             pygame.draw.rect(self.screen, (140, 110, 170), rect, 2, border_radius=8)
         elif n > 0:
             self.draw_card_back(x, y, count=n, label=T('pile_weitere'))
-            if not morgengrauen:
+            if not gesperrt:
                 r, gap = 14, 5
                 cy = y + CARD_H - 22
-                for i in range(3):
+                for i in range(gs.FERNE_BLICK_KULTISTEN):
                     cx = x + 18 + i * (r * 2 + gap)
                     pygame.draw.circle(self.screen, RESOURCE_COLORS['kultist'], (cx, cy), r)
                     pygame.draw.circle(self.screen, CARD_BORDER, (cx, cy), r, 1)
                     self.draw_card_to_discard(cx, cy, r)
             num = self.font_label.render(T('pile_weitere_label', n=n), True, TEXT_LIGHT)
             self.screen.blit(num, (x + 5, y + CARD_H + 4))
-            if morgengrauen:
-                # Ghost-Overlay: Stapel ist während Morgengrauen unzugänglich.
+            if gesperrt:
+                # Ghost-Overlay: der Blick ist gerade nicht zu haben.
                 ghost = pygame.Surface((CARD_W, CARD_H), pygame.SRCALPHA)
                 ghost.fill((20, 20, 35, 160))
                 self.screen.blit(ghost, (x, y))
@@ -1964,19 +2852,43 @@ class Renderer:
             self.draw_empty_pile(x, y, T('pile_weitere'))
         self.weitere_rect = pygame.Rect(x, y, CARD_W, CARD_H)
 
+    # ── Aufklapp-Dreieck: Stapel durchblättern ───────────────────────────────
+    # Bewusst winzig und halbdurchsichtig: es sitzt auf der Deckkarte und darf
+    # sie nicht verdecken. Erst beim Hovern wird es voll sichtbar.
+
+    BROWSE_TRI = 22          # Kantenlänge des Dreiecks
+    BROWSE_PAD = 6           # Abstand zur Kartenecke
+
+    def _draw_browse_triangle(self, x, y):
+        """Zeichnet unten rechts auf die Karte bei (x, y) ein kleines
+        Aufklapp-Dreieck und gibt seine Klickfläche zurück."""
+        s   = self.BROWSE_TRI
+        pad = self.BROWSE_PAD
+        x1  = x + CARD_W - pad - s
+        y1  = y + CARD_H - pad - s
+        rect = pygame.Rect(x1, y1, s, s)
+        hover = rect.collidepoint(*self.mouse) if self.mouse else False
+        tri = pygame.Surface((s, s), pygame.SRCALPHA)
+        pts = [(0, s), (s, s), (s, 0)]          # rechtwinklig, Spitze nach oben
+        pygame.draw.polygon(tri, (235, 228, 245, 235 if hover else 110), pts)
+        pygame.draw.polygon(tri, (30, 25, 40, 235 if hover else 120), pts, 2)
+        self.screen.blit(tri, (x1, y1))
+        return rect
+
     def draw_archiv_pile(self, gs):
         if getattr(gs, 'tutorial_hide_archiv', False):
             self.archiv_rect = None
+            self.archiv_browse_rect = None
             return
         x, y = ARCHIV_X, ARCHIV_Y
         n    = len(gs.archiv_pile)
-        info = gs.runde1_info_sprite
+        info = gs.schutz_info_sprite
         if gs.archiv_viewing is not None:
             rect = pygame.Rect(x, y, CARD_W, CARD_H)
             pygame.draw.rect(self.screen, (55, 48, 68), rect, border_radius=8)
             pygame.draw.rect(self.screen, (140, 110, 170), rect, 2, border_radius=8)
         elif info is not None and not info.destroying:
-            self._draw_runde1_info_card(x, y, gs)
+            self._draw_schutz_info_card(x, y, gs)
         else:
             # Untergrund immer zeichnen (sichtbar durch Auflöse-Animation hindurch)
             if n > 0:
@@ -1990,13 +2902,17 @@ class Renderer:
             if info is not None and info.destroying:
                 self._draw_destroy_anim(info)
         self.archiv_rect = pygame.Rect(x, y, CARD_W, CARD_H)
+        self.archiv_browse_rect = (
+            self._draw_browse_triangle(x, y)
+            if (gs.archiv_pile and gs.archiv_viewing is None
+                and gs.pile_browse is None) else None)
 
-    def _draw_runde1_info_card(self, x, y, gs=None):
+    def _draw_schutz_info_card(self, x, y, gs=None):
         rect = pygame.Rect(x, y, CARD_W, CARD_H)
         pygame.draw.rect(self.screen, (45, 35, 65), rect, border_radius=8)
         pygame.draw.rect(self.screen, (190, 160, 230), rect, 2, border_radius=8)
         rounds_left = getattr(gs, 'push_off_to_discard_rounds', 1) if gs else 1
-        text  = T('runde1_info')
+        text  = T('schutz_info')
         words = text.split()
         lines = []
         cur   = ""
@@ -2049,55 +2965,233 @@ class Renderer:
             rects.append((r, i))
         return rects
 
-    def draw_weitere_viewing(self, gs):
-        if gs.weitere_viewing is None:
-            return []
-        viewing  = gs.weitere_viewing
-        cards    = viewing['cards']
-        phase    = viewing['phase']
-        behalten = viewing.get('behalten', set())
+    # Kartenraster der Ferne-Zukunft-Overlays: höchstens so viele Spalten,
+    # danach eine zweite Reihe. Zehn Karten ergeben 2 × 5.
+    FERNE_GRID_COLS = 5
+    FERNE_GRID_GAP  = 24
 
-        n       = len(cards)
-        gap     = 24
-        total_w = n * CARD_W + (n - 1) * gap
-        start_x = (WIDTH - total_w) // 2
-        card_y  = (HEIGHT - CARD_H) // 2
+    def _ferne_grid(self, n):
+        """Positionen eines zentrierten Kartenrasters für n Karten.
+        Gibt (positionen, oberkante, gesamthöhe) zurück; eine unvollständige
+        letzte Reihe wird für sich zentriert."""
+        gap  = self.FERNE_GRID_GAP
+        rows = [list(range(i, min(i + self.FERNE_GRID_COLS, n)))
+                for i in range(0, n, self.FERNE_GRID_COLS)]
+        total_h = len(rows) * CARD_H + (len(rows) - 1) * gap
+        top     = (HEIGHT - total_h) // 2
+        pos     = [None] * n
+        for r, row in enumerate(rows):
+            w  = len(row) * CARD_W + (len(row) - 1) * gap
+            x0 = (WIDTH - w) // 2
+            for k, idx in enumerate(row):
+                pos[idx] = (x0 + k * (CARD_W + gap), top + r * (CARD_H + gap))
+        return pos, top, total_h
 
+    # ── Schrittleiste der Auswahl-Overlays ───────────────────────────────────
+    # Ferne Zukunft und Archiv laufen beide in festen Schritten ab (wählen →
+    # zahlen → wählen → …). Statt das irgendwo in Worten zu erklären, steht der
+    # ganze Ablauf als Leiste über den Karten, und der Schritt, auf dem der
+    # Spieler gerade steht, leuchtet. Das Tutorial muss dazu nichts mehr sagen.
+
+    _LADDER_LABEL = {'wahl':  'ladder_wahl',
+                     'opfer': 'ladder_opfer',
+                     'rest':  'ladder_rest'}
+
+    def _draw_step_ladder(self, schritte, aktuell, y):
+        """Zeichnet die Schrittleiste mittig auf Höhe y (Oberkante)."""
+        font   = self.font_big
+        pfeil  = '  ›  '
+        labels = [T(self._LADDER_LABEL[kind], n=n) for kind, n in schritte]
+        pad_x, pad_y = 12, 5
+        sep_w  = font.size(pfeil)[0]
+        widths = [font.size(t)[0] + pad_x * 2 for t in labels]
+        total  = sum(widths) + sep_w * (len(labels) - 1)
+        x      = (WIDTH - total) // 2
+        h      = font.get_height() + pad_y * 2
+        for i, txt in enumerate(labels):
+            r   = pygame.Rect(x, y, widths[i], h)
+            an  = (i == aktuell)
+            bg  = (150, 120, 205) if an else (48, 42, 62)
+            fg  = (255, 250, 255) if an else (150, 142, 165)
+            pygame.draw.rect(self.screen, bg, r, border_radius=8)
+            pygame.draw.rect(self.screen, (200, 175, 245) if an else (85, 78, 100),
+                             r, 2, border_radius=8)
+            s = font.render(txt, True, fg)
+            self.screen.blit(s, (r.x + (r.w - s.get_width()) // 2,
+                                 r.y + (r.h - s.get_height()) // 2))
+            x += widths[i]
+            if i < len(labels) - 1:
+                ps = font.render(pfeil, True, (110, 102, 125))
+                self.screen.blit(ps, (x, r.y + (r.h - ps.get_height()) // 2))
+                x += sep_w
+
+    def _draw_ferne_overlay(self, cards, titel, anweis, opferphase=False,
+                            leer_text=None, slide_in=None, ladder=None):
+        """Gemeinsamer Unterbau beider Ferne-Zukunft-Overlays: abgedunkelter
+        Hintergrund, Titel, Kartenraster, Anweisungszeile. Gibt
+        (rects, oberkante, unterkante) zurück.
+
+        slide_in: optional {idx: fortschritt [0,1)} – die Karte an dieser
+        Rasterposition fliegt gerade von der Seite ein (Nachrücken im
+        Kultisten-Blick, s. draw_weitere_viewing).
+        ladder: optional (schritte, aktuell) für die Schrittleiste über dem
+        Titel (s. _draw_step_ladder)."""
+        slide_in = slide_in or {}
         overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
         overlay.fill((0, 0, 0, 190))
         self.screen.blit(overlay, (0, 0))
         self._begin_overlay_hovers()
 
-        if phase == 'auswahl':
-            titel  = T('viewing_weitere_auswahl')
-            anweis = T('viewing_instr_auswahl')
-        else:
-            titel  = T('viewing_weitere_behalten')
-            anweis = T('viewing_instr_behalten')
+        pos, top, total_h = self._ferne_grid(len(cards))
+        bottom = top + total_h
 
         ts = self.font_huge.render(titel, True, TEXT_LIGHT)
-        self.screen.blit(ts, ((WIDTH - ts.get_width()) // 2, card_y - 64))
-        ia = self.font_label.render(anweis, True, TEXT_LIGHT)
-        self.screen.blit(ia, ((WIDTH - ia.get_width()) // 2, card_y + CARD_H + 20))
+        self.screen.blit(ts, ((WIDTH - ts.get_width()) // 2, top - 58))
+        if ladder is not None:
+            self._draw_step_ladder(ladder[0], ladder[1], top - 112)
+        if anweis:
+            ia = self.font_label.render(anweis, True, TEXT_LIGHT)
+            self.screen.blit(ia, ((WIDTH - ia.get_width()) // 2, bottom + 16))
 
         rects = []
         for i, card in enumerate(cards):
-            cx = start_x + i * (CARD_W + gap)
+            cx, cy = pos[i]
+            prog = slide_in.get(i)
+            if prog is not None and prog < 1.0:
+                t  = 1 - (1 - prog) ** 3   # ease-out, wie sprite.ease_out
+                cx = (WIDTH + CARD_W) + (cx - (WIDTH + CARD_W)) * t
             if card is None:
-                ph = pygame.Rect(cx, card_y, CARD_W, CARD_H)
+                ph = pygame.Rect(cx, cy, CARD_W, CARD_H)
                 pygame.draw.rect(self.screen, (45, 38, 55), ph, border_radius=8)
                 pygame.draw.rect(self.screen, (90, 80, 105), ph, 2, border_radius=8)
-                leer = self.font_small.render(T('viewing_card_drawn'), True, TEXT_DIM)
-                self.screen.blit(leer, (cx + (CARD_W - leer.get_width()) // 2,
-                                        card_y + CARD_H // 2 - leer.get_height() // 2))
+                if leer_text:
+                    leer = self.font_small.render(leer_text, True, TEXT_DIM)
+                    self.screen.blit(leer, (cx + (CARD_W - leer.get_width()) // 2,
+                                            cy + CARD_H // 2 - leer.get_height() // 2))
             else:
-                sel = (1 if i in behalten else 0) if phase == 'behalten' else 0
-                r = self.draw_card(card, cx, card_y, selected_order=sel, affordable=False,
+                r = self.draw_card(card, cx, cy, selected_order=0, affordable=False,
                                    in_overlay=True)
+                if opferphase:
+                    # Rot umrandet: diese Wahl löst die Karte auf.
+                    pygame.draw.rect(self.screen, (215, 80, 80),
+                                     (cx - 3, cy - 3, CARD_W + 6, CARD_H + 6),
+                                     3, border_radius=8)
                 rects.append((r, i))
 
         self._end_overlay_hovers()
+        return rects, top, bottom
+
+    def draw_ferne_wahl(self, gs):
+        """Rundenende-Interface: aus zehn Karten der Fernen Zukunft beliebig oft
+        eine ins Deck holen – der Preis steigt je Griff (0, 1, 2, 3 Karten,
+        die sich auflösen)."""
+        if gs.ferne_wahl is None:
+            return []
+        wahl  = gs.ferne_wahl
+        cards = wahl['cards']
+        opfer = wahl['phase'] == 'opfer'
+
+        if opfer:
+            titel  = T('ferne_titel_opfer', n=wahl['offen'])
+            anweis = T('ferne_instr_opfer')
+        else:
+            titel  = T('ferne_titel_wahl')
+            anweis = T('ferne_instr_wahl')
+
+        rects, _, _ = self._draw_ferne_overlay(
+            cards, titel, anweis, opferphase=opfer,
+            leer_text=T('viewing_card_drawn'),
+            ladder=gs.ferne_wahl_ablauf())
         return rects
+
+    # Dauer der Nachrück-Animation im Kultisten-Blick (ms), s. draw_weitere_viewing.
+    _WEITERE_SLIDE_MS = 400
+
+    def draw_weitere_viewing(self, gs):
+        """Kultisten-Blick: die obersten zehn Karten der Fernen Zukunft ansehen,
+        beliebig oft eine für FERNE_BLICK_ZIEHEN_KULTISTEN direkt ziehen (der
+        frei gewordene Platz rückt sofort nach), und am Ende einmal neu
+        mischen dürfen oder alles so lassen. Gibt gemischt (rect, idx:int) für
+        Kartenklicks und (rect, 'shuffle'|'keep') für die Buttons zurück."""
+        if gs.weitere_viewing is None:
+            self._weitere_anim_ids   = None
+            self._weitere_anim_start = {}
+            return []
+        cards = gs.weitere_viewing['cards']
+
+        # Nachrück-Animation: erkennt pro Rasterplatz einen Kartenwechsel
+        # gegenüber dem letzten Frame (= gerade gezogen und nachgefüllt) und
+        # lässt die neue Karte kurz von der Seite einfliegen.
+        now = pygame.time.get_ticks()
+        ids = [id(c) if c is not None else None for c in cards]
+        if self._weitere_anim_ids is None or len(self._weitere_anim_ids) != len(ids):
+            self._weitere_anim_ids   = ids
+            self._weitere_anim_start = {}
+        else:
+            for i, cid in enumerate(ids):
+                if cid != self._weitere_anim_ids[i]:
+                    self._weitere_anim_ids[i] = cid
+                    if cid is not None:
+                        self._weitere_anim_start[i] = now
+                    else:
+                        self._weitere_anim_start.pop(i, None)
+        slide_in = {}
+        for i, start in list(self._weitere_anim_start.items()):
+            prog = (now - start) / self._WEITERE_SLIDE_MS
+            if prog >= 1.0:
+                del self._weitere_anim_start[i]
+            else:
+                slide_in[i] = max(0.0, prog)
+
+        card_rects, _, bottom = self._draw_ferne_overlay(
+            cards, T('ferne_titel_blick'),
+            T('ferne_instr_blick', n=gs.FERNE_BLICK_ZIEHEN_KULTISTEN),
+            leer_text=T('viewing_card_drawn'), slide_in=slide_in)
+
+        btn_y    = bottom + 52
+        shuf_r   = pygame.Rect(WIDTH // 2 - 250, btn_y, 230, 50)
+        keep_r   = pygame.Rect(WIDTH // 2 +  20, btn_y, 230, 50)
+        pygame.draw.rect(self.screen, (95, 70, 140),  shuf_r,    border_radius=10)
+        pygame.draw.rect(self.screen, (160, 130, 215), shuf_r, 2, border_radius=10)
+        pygame.draw.rect(self.screen, (60, 60, 75),   keep_r,    border_radius=10)
+        pygame.draw.rect(self.screen, (140, 140, 160), keep_r, 2, border_radius=10)
+        for rect, key in ((shuf_r, 'ferne_btn_shuffle'), (keep_r, 'ferne_btn_keep')):
+            txt = self.font_big.render(T(key), True, TEXT_LIGHT)
+            self.screen.blit(txt, (rect.x + (rect.w - txt.get_width()) // 2,
+                                   rect.y + (rect.h - txt.get_height()) // 2))
+        return card_rects + [(shuf_r, 'shuffle'), (keep_r, 'keep')]
+
+    def draw_pile_browse(self, gs):
+        """Nachschlage-Overlay für Ablage/Archiv: eine Seite zu zehn Karten im
+        Ferne-Zukunft-Raster, links oben die zuletzt dorthin gelegte. Gibt
+        [(rect, 'prev'|'next'|'close')] zurück – die Karten selbst sind hier
+        nicht anklickbar, das Overlay ändert nichts am Spiel."""
+        if gs.pile_browse is None:
+            return []
+        cards  = gs.pile_browse_page_cards()
+        seiten = gs.pile_browse_pages()
+        seite  = gs.pile_browse['page']
+        gesamt = len(gs.pile_browse_cards())
+        titel  = T('browse_title_disc' if gs.pile_browse['pile'] == 'discard'
+                   else 'browse_title_archiv', n=gesamt)
+
+        _, _, bottom = self._draw_ferne_overlay(
+            cards, titel, T('browse_instr', s=seite + 1, n=seiten))
+
+        btn_y = bottom + 52
+        prev_r  = pygame.Rect(WIDTH // 2 - 385, btn_y, 230, 50)
+        next_r  = pygame.Rect(WIDTH // 2 - 115, btn_y, 230, 50)
+        close_r = pygame.Rect(WIDTH // 2 + 155, btn_y, 230, 50)
+        for rect, key, bg, brd in (
+                (prev_r,  'browse_btn_prev',  (70, 62, 88),  (140, 125, 175)),
+                (next_r,  'browse_btn_next',  (95, 70, 140), (160, 130, 215)),
+                (close_r, 'browse_btn_close', (60, 60, 75),  (140, 140, 160))):
+            pygame.draw.rect(self.screen, bg,  rect, border_radius=10)
+            pygame.draw.rect(self.screen, brd, rect, 2, border_radius=10)
+            txt = self.font_big.render(T(key), True, TEXT_LIGHT)
+            self.screen.blit(txt, (rect.x + (rect.w - txt.get_width()) // 2,
+                                   rect.y + (rect.h - txt.get_height()) // 2))
+        return [(prev_r, 'prev'), (next_r, 'next'), (close_r, 'close')]
 
     def draw_archiv_viewing(self, gs):
         if gs.archiv_viewing is None:
@@ -2126,6 +3220,7 @@ class Renderer:
 
         ts = self.font_huge.render(titel, True, TEXT_LIGHT)
         self.screen.blit(ts, ((WIDTH - ts.get_width()) // 2, card_y - 64))
+        self._draw_step_ladder(*gs.archiv_ablauf(), y=card_y - 118)
         ia = self.font_label.render(anweis, True, TEXT_LIGHT)
         self.screen.blit(ia, ((WIDTH - ia.get_width()) // 2, card_y + CARD_H + 20))
 
@@ -2179,19 +3274,40 @@ class Renderer:
 
         res1_name = RES_NAMES.get(res1, res1)
         res2_name = RES_NAMES.get(res2, res2)
-        title = self.font_huge.render(
-            T('dual_title_pay') if is_pay else T('dual_title_gain'), True, accent)
+        hat_schwelle = (res1 in SCHWELLEN_BASIS) or (res2 in SCHWELLEN_BASIS)
+        if not is_pay:
+            title_key = 'dual_title_gain'
+        elif hat_schwelle:
+            title_key = 'dual_title_deckung'
+        else:
+            title_key = 'dual_title_pay'
+        title = self.font_huge.render(T(title_key), True, accent)
         self.screen.blit(title, (px + (pw - title.get_width()) // 2, py + 28))
 
-        verb = T('dual_verb_pay') if is_pay else T('dual_verb_gain')
+        # Schwellenseite im Spiel? Dann wird nicht durchgehend gezahlt, sondern
+        # gedeckt – das Verb muss das sagen, sonst verspricht das Overlay einen
+        # Abzug, der nie kommt.
+        if not is_pay:
+            verb = T('dual_verb_gain')
+        elif hat_schwelle:
+            verb = T('dual_verb_deckung')
+        else:
+            verb = T('dual_verb_pay')
         info = self.font_big.render(
             T('dual_info', verb=verb, n=required, r1=res1_name, r2=res2_name),
             True, TEXT_LIGHT)
         self.screen.blit(info, (px + (pw - info.get_width()) // 2, py + 124))
+        if hat_schwelle:
+            hint = self.font_small.render(T('dual_schwelle_hinweis'), True, TEXT_DIM)
+            self.screen.blit(hint, (px + (pw - hint.get_width()) // 2, py + 168))
 
         prog_col = (100, 220, 100) if total >= required else (240, 180, 80)
-        prog_str = (T('dual_progress_pay', total=total, req=required) if is_pay
-                    else T('dual_progress_gain', total=total, req=required))
+        if not is_pay:
+            prog_str = T('dual_progress_gain', total=total, req=required)
+        elif hat_schwelle:
+            prog_str = T('dual_progress_deckung', total=total, req=required)
+        else:
+            prog_str = T('dual_progress_pay', total=total, req=required)
         prog = self.font_big.render(prog_str, True, prog_col)
         self.screen.blit(prog, (px + (pw - prog.get_width()) // 2, py + 200))
 
@@ -2207,8 +3323,12 @@ class Renderer:
                 # Nichts ist immer verfügbar (kostenlos), aber nur bis required
                 can = total < required
             elif is_pay:
-                avail = (preview_res.get(res, 0) if preview_res is not None
-                         else gs.resources.get(res, 0))
+                # MUSS dieselbe Quelle wie click_dual benutzen: bei einer
+                # Schwellenseite steht 'wissensschwelle' nirgends in den
+                # Ressourcen, der Knopf sähe sonst gesperrt aus und ließe sich
+                # trotzdem drücken.
+                quelle = preview_res if preview_res is not None else gs.resources
+                avail  = gs._dual_avail(res, quelle)
                 can = total < required and avail > assigned
             else:
                 can = total < required
@@ -2307,8 +3427,9 @@ class Renderer:
 
     def draw_resource_bar_tooltip(self):
         """Hover über einen der Ressourcen-Kreise (unten links) → Erklärtext
-        mittig auf dem Bildschirm, im Stil der Kartenvorschau. Der Text kommt
-        über T('res_desc_<res>') (aktuell Platzhalter = Ressourcenname)."""
+        mittig auf dem Bildschirm, im Stil der Kartenvorschau. Der Ressourcen-
+        name wird hier als Überschrift gesetzt, der Fließtext kommt aus
+        T('res_desc_<res>') und darf ihn deshalb nicht wiederholen."""
         if not self._res_bar_rects:
             return
         raw_mx, raw_my = pygame.mouse.get_pos()
@@ -2365,8 +3486,14 @@ class Renderer:
         self.screen.blit(overlay, (0, 0))
         self._begin_overlay_hovers()
 
-        ziel_str = T('folge_nachzieh') if ziel == 'nachzieh' else T('folge_ablage')
-        title = self.font_huge.render(T('folge_title', ziel=ziel_str), True, TEXT_LIGHT)
+        # ziel='wird_zu': die Wahl landet auf keinem Stapel, sie ersetzt die
+        # Quellkarte – dafür ein eigener Titel statt „→ Ablage/Nachzieh".
+        if ziel == 'wird_zu':
+            title_txt = T('folge_title_ersetzt')
+        else:
+            ziel_str  = T('folge_nachzieh') if ziel == 'nachzieh' else T('folge_ablage')
+            title_txt = T('folge_title', ziel=ziel_str)
+        title = self.font_huge.render(title_txt, True, TEXT_LIGHT)
         self.screen.blit(title, ((WIDTH - title.get_width()) // 2, 60))
 
         gap         = 40
@@ -2410,97 +3537,178 @@ class Renderer:
         self._end_overlay_hovers()
         return panel_rects
 
-    # ── Karten-Hover-Vorschau (1,5×, scharf neu aufgebaut) ───────────────────
+    # ── Projektionskette (Karten-Hover-Vorausschau) ──────────────────────────
+    #
+    # Hovert die Maus über einen Kartennamen AUF einer Karte, wird die genannte
+    # Karte neu aufgebaut und direkt an die Trägerkarte angelegt – bündig am
+    # rechten Rand, ohne Lücke. Eine so entstandene Karte heißt PROJEKTION, der
+    # Verbund aus realer Grundkarte + Projektionen heißt KETTE.
+    #
+    #   • Projektionen sind selbst wieder hoverbar → Ketten setzen sich fort.
+    #   • Die Kette bleibt stehen, solange der Cursor irgendeine Karte der Kette
+    #     berührt; verlässt er sie, verschwindet sie ganz.
+    #   • Ein Name in Tiefe d erzeugt die Projektion mit Listenindex d. Ist dort
+    #     schon dieselbe Karte, bleibt alles stehen; ist es eine andere,
+    #     kollabiert die Kette ab dieser Stelle und die neue Karte wird angehängt.
+    #   • Richtung: nach rechts – außer die Grundkarte liegt so weit rechts, dass
+    #     dort keine CHAIN_MIN_FIT weiteren Karten mehr Platz hätten. Dann läuft
+    #     die ganze Kette nach links.
 
-    PREVIEW_SCALE = 1.5
+    CHAIN_MIN_FIT = 4              # so viele Projektionen müssen in die Richtung passen
+    # Der Rand der Vorschau pulsiert ROT – im selben Takt wie die Wolkenschwaden
+    # über gesperrten Charakteren (_CS_GLOW_PERIOD). Das ist die Ansage „das hier
+    # liegt gar nicht auf dem Brett": eine Projektion sieht sonst aus wie eine
+    # echte Karte, und wer sie anklickt, trifft die verdeckte Karte darunter.
+    CHAIN_GLOW_PERIOD = 2.5        # Sekunden pro Puls (= _CS_GLOW_PERIOD)
 
-    def _ensure_preview_fonts(self):
-        """Baut einmalig den 1,5×-Fontsatz für die scharfe Vorschau (gleiche
-        Größen wie der PDF-Export, nur mit PREVIEW_SCALE)."""
-        if getattr(self, '_preview_fonts', None) is not None:
-            return
-        s = self.PREVIEW_SCALE
-        self._preview_fonts = {
-            'font_title':    pygame.font.SysFont('arial', int(18*s), bold=True),
-            'font_small':    pygame.font.SysFont('arial', int(14*s)),
-            'font_tiny':     pygame.font.SysFont('arial', int(13*s)),
-            'font_micro':    pygame.font.SysFont('arial', int(11*s)),
-            'font_label':    pygame.font.SysFont('arial', int(16*s)),
-            'font_big':      pygame.font.SysFont('arial', int(24*s), bold=True),
-            'font_huge':     pygame.font.SysFont('arial', int(31*s), bold=True),
-            'font_uses':     pygame.font.SysFont('arial', int(22*s), bold=True),
-            'font_res_num':  pygame.font.SysFont('arial', int(60*s), bold=True),
-            'font_res_name': pygame.font.SysFont('arial', int(32*s)),
-            'font_res_diff': pygame.font.SysFont('arial', int(35*s)),
-            'font_lv_big':   pygame.font.SysFont('arial', int(36*s), bold=True),
-            'font_lv_tiny':  pygame.font.SysFont('arial', int(20*s), bold=True),
-        }
+    def _chain_border_color(self):
+        """(r, g, b, a) des pulsierenden Vorschaurands. Zeitquelle sind die
+        pygame-Ticks – die Kette hält keinen eigenen Zähler."""
+        f = 0.5 + 0.5 * math.sin(pygame.time.get_ticks() / 1000.0
+                                 * 2 * math.pi / self.CHAIN_GLOW_PERIOD)
+        return (int(170 + 85 * f), int(20 + 55 * f), int(20 + 55 * f),
+                int(180 + 75 * f))
+
+    def _draw_chain_border(self, rect, width):
+        """Pulsierenden Rand mit Alpha zeichnen (draw.rect kann kein Alpha)."""
+        surf = pygame.Surface((rect.w, rect.h), pygame.SRCALPHA)
+        pygame.draw.rect(surf, self._chain_border_color(),
+                         pygame.Rect(0, 0, rect.w, rect.h), width,
+                         border_radius=8)
+        self.screen.blit(surf, (rect.x, rect.y))
+
+    def _reset_chain(self):
+        self._chain        = []    # [{'key','rect','refs','flags'}] – die Projektionen
+        self._chain_base   = None  # Rect der realen Grundkarte
+        self._chain_dir    = 1     # +1 = nach rechts, -1 = nach links
+        self._chain_strict = False # True = Kette hängt am Text, nicht an der Karte
+
+    def click_hits_projection(self, mx, my):
+        """True, wenn der Klick auf einer Projektion landet (nicht auf der
+        realen Grundkarte). Der Aufrufer verwirft ihn dann: sonst würde man
+        die verdeckte Brettkarte darunter anklicken. Die Kette fällt dabei."""
+        if any(p['rect'] and p['rect'].collidepoint(mx, my) for p in self._chain):
+            self._reset_chain()
+            return True
+        return False
+
+    def _chain_hit(self, mx, my):
+        """Sucht den Kartennamen unter der Maus. Gibt (tiefe, key, grund_rect,
+        auf_kette, streng) zurück; tiefe 0 = Name auf einer realen Brettkarte,
+        n>0 = Name auf der n-ten Projektion. `auf_kette` sagt, ob der Cursor
+        überhaupt eine Karte der aktuellen Kette berührt; `streng` gilt nur für
+        Tiefe 0 und meldet, ob der getroffene Verweis ein strenger ist."""
+        # Projektionen liegen über dem Brett → zuerst prüfen.
+        for depth, proj in enumerate(self._chain, start=1):
+            if proj['rect'].collidepoint(mx, my):
+                for r, k, _o, _s in proj['refs']:
+                    if r.collidepoint(mx, my):
+                        return depth, k, self._chain_base, True, False
+                return None, None, None, True, False
+        # Streng gestartete Ketten hängen NICHT an der Grundkarte: sobald der
+        # Zeiger den Text verlässt, ist die Vorschau weg.
+        on_chain = (self._chain_base is not None
+                    and not self._chain_strict
+                    and self._chain_base.collidepoint(mx, my))
+        for r, k, owner, streng in self._card_ref_rects:
+            if r.collidepoint(mx, my):
+                return 0, k, owner, on_chain, streng
+        return None, None, None, on_chain, False
 
     def draw_card_hover_preview(self):
-        """Zeigt die referenzierte Karte (cardref unter der Maus) 1,5× groß und
-        SCHARF (komplett neu aufgebaut, kein Hochskalieren) – grundsätzlich in
-        der Bildschirmmitte. Würde der Mauscursor hinter der mittigen Karte
-        verschwinden, wird sie um eine Kartenbreite nach rechts geschoben, damit
-        der Cursor nie verdeckt ist. Greift auf normal offen liegenden Karten
-        UND auf Auswahl-Overlay-Karten."""
-        if not self._card_ref_rects:
-            return
+        """Zeichnet die Projektionskette (s. Beschreibung oben). Greift auf
+        normal offen liegenden Karten UND auf Auswahl-Overlay-Karten."""
         # Maus → logische Bildschirmkoordinaten (wie draw_flag_tooltips).
         raw_mx, raw_my = pygame.mouse.get_pos()
         mx = int((raw_mx - self._display_ox) / self._display_scale)
         my = int((raw_my - self._display_oy) / self._display_scale)
-        key = None
-        for rect, card_key in self._card_ref_rects:
-            if rect.collidepoint(mx, my):
-                key = card_key
-                break
-        if key is None:
+
+        # Lebt die Grundkarte noch? Sie muss in diesem Frame unverändert an
+        # derselben Stelle liegen (sonst hat sich Brett oder Overlay gewechselt).
+        if self._chain_base is not None:
+            if not any(self._chain_base.contains(r) for r, _k, _o, _s in self._card_ref_rects):
+                self._reset_chain()
+
+        depth, key, base, on_chain, streng = self._chain_hit(mx, my)
+
+        if key is not None:
+            if depth == 0 and base != self._chain_base:
+                # Anderer Ausgangspunkt → alte Kette fallen lassen, neue beginnen.
+                self._reset_chain()
+                self._chain_base = base
+                self._chain_dir  = (1 if base.right + self.CHAIN_MIN_FIT * CARD_W <= WIDTH
+                                    else -1)
+            if depth == 0:
+                # Zwei Verweise derselben Grundkarte können sich in der Strenge
+                # unterscheiden (Wahlkarte: beide Titel streng; Wechselpfeil auf
+                # einer Karte, deren Effektzeile daneben lose Verweise trägt).
+                self._chain_strict = streng
+            if len(self._chain) > depth and self._chain[depth]['key'] == key:
+                pass                       # schon projiziert – Kette bleibt stehen
+            else:
+                del self._chain[depth:]    # kollabiert ab hier …
+                self._chain.append({'key': key, 'rect': None,
+                                    'refs': [], 'flags': []})
+        elif not on_chain:
+            self._reset_chain()
+
+        if not self._chain:
             return
-        try:
-            card = make_insert_card(key)
-        except Exception:
+
+        # ── Positionen: bündig an der Grundkarte, dicht an dicht ──────────────
+        base = self._chain_base
+        keep = 0
+        for i, proj in enumerate(self._chain):
+            x = (base.right + i * CARD_W if self._chain_dir > 0
+                 else base.left - (i + 1) * CARD_W)
+            if x < 0 or x + CARD_W > WIDTH:
+                break                      # kein Platz mehr → Kette endet hier
+            proj['rect'] = pygame.Rect(x, base.top, CARD_W, CARD_H)
+            keep = i + 1
+        del self._chain[keep:]
+        if not self._chain:
             return
 
-        scale = self.PREVIEW_SCALE
-        pw = int(CARD_W * scale)
-        ph = int(CARD_H * scale)
-        bx = (WIDTH  - pw) // 2
-        by = (HEIGHT - ph) // 2
-        # Würde der Cursor hinter der mittigen Karte liegen → eine Kartenbreite
-        # nach rechts auf einen festen Punkt schieben (Cursor bleibt frei).
-        if pygame.Rect(bx, by, pw, ph).collidepoint(mx, my):
-            bx = min(bx + pw, WIDTH - pw - 8)
+        # ── Zeichnen ─────────────────────────────────────────────────────────
+        # Projektionen dürfen die Hover-Rects des Bretts nicht verfälschen: ihre
+        # eigenen Refs UND Flag-Rects werden separat je Projektion gesammelt
+        # (die Flags brauchen sie für ihre eigenen Tooltips, s. unten).
+        saved_flag = self._flag_tag_rects
+        saved_ref  = self._card_ref_rects
+        saved_cur  = self._cur_card_rect
 
-        self._ensure_preview_fonts()
-        # Scharf: RES_R, _export_scale UND Fonts gemeinsam auf 1,5× setzen und die
-        # Karte direkt in Zielgröße zeichnen (gleiches Rezept wie der PDF-Export).
-        g           = globals()
-        saved_res_r = g['RES_R']
-        saved_scale = self._export_scale
-        saved_fonts = {a: getattr(self, a) for a in self._preview_fonts}
-        # Vorschau-Karte darf KEINE Hover-Rects hinterlassen (kein Fortpflanzen).
-        saved_flag  = self._flag_tag_rects
-        saved_ref   = self._card_ref_rects
+        union = self._chain[0]['rect'].unionall([p['rect'] for p in self._chain[1:]])
+        shadow = pygame.Surface((union.w + 16, union.h + 16), pygame.SRCALPHA)
+        shadow.fill((0, 0, 0, 170))
+        self.screen.blit(shadow, (union.x - 8, union.y - 8))
 
-        g['RES_R']           = int(saved_res_r * scale)
-        self._export_scale   = scale
-        for a, f in self._preview_fonts.items():
-            setattr(self, a, f)
-        self._flag_tag_rects = []
-        self._card_ref_rects = []
+        drawn = 0
+        for proj in self._chain:
+            card = make_preview_card(proj['key'])
+            if card is None:
+                break                      # unbekannter Key → Kette endet hier
+            r = proj['rect']
+            self._flag_tag_rects = []
+            self._card_ref_rects = []
+            self.draw_card(card, r.x, r.y, pulse_lift=0)
+            proj['refs']  = list(self._card_ref_rects)
+            proj['flags'] = list(self._flag_tag_rects)
+            self._draw_chain_border(r, 2)
+            drawn += 1
+        del self._chain[drawn:]
+        if self._chain:
+            union = self._chain[0]['rect'].unionall([p['rect'] for p in self._chain[1:]])
+            self._draw_chain_border(union, 3)
 
-        shadow = pygame.Surface((pw + 12, ph + 12), pygame.SRCALPHA)
-        shadow.fill((0, 0, 0, 160))
-        self.screen.blit(shadow, (bx - 6, by - 6))
-        self.draw_card(card, bx, by, w=pw, h=ph, pulse_lift=0)
-        pygame.draw.rect(self.screen, (200, 190, 140), (bx, by, pw, ph), 3, border_radius=8)
-
-        g['RES_R']           = saved_res_r
-        self._export_scale   = saved_scale
-        for a, f in saved_fonts.items():
-            setattr(self, a, f)
         self._flag_tag_rects = saved_flag
         self._card_ref_rects = saved_ref
+        self._cur_card_rect  = saved_cur
+
+        # Tooltips der Projektionen ganz zum Schluss: sie gehören über die
+        # fertige Kette, und die Brett-Tooltips laufen schon vor ihr.
+        self.draw_flag_tooltips(
+            rects=[t for p in self._chain for t in p['flags']],
+            cardrefs=[t for p in self._chain for t in p['refs']])
 
     def _begin_overlay_hovers(self):
         """Vor dem Zeichnen von Auswahl-Overlay-Karten: die Hover-Rects des
@@ -2511,8 +3719,8 @@ class Renderer:
 
     def _end_overlay_hovers(self):
         """Nach dem Zeichnen der Overlay-Karten: dieselben Hover-Mechaniken wie
-        in normalen Slots – Flags/Symbole/Ressourcen-Tooltips + Karten-Zoom-
-        Vorschau für referenzierte Kartennamen."""
+        in normalen Slots – Flags/Symbole/Ressourcen-Tooltips + Projektionskette
+        für referenzierte Kartennamen."""
         self.draw_flag_tooltips()
         self.draw_card_hover_preview()
 
@@ -2592,6 +3800,30 @@ class Renderer:
         self.abreise_btn_rect = btn_rect
         return btn_rect, is_abreisen
 
+    # ── Aktionsknöpfe: Leertaste und Enter zum Anklicken ─────────────────────
+
+    def action_button_rects(self):
+        """(space_rect, enter_rect) – ohne zu zeichnen, für die Klickprüfung."""
+        return (pygame.Rect(ACTION_BTN_X, ACTION_BTN_Y,
+                            ACTION_BTN_W, ACTION_BTN_H),
+                pygame.Rect(ACTION_BTN_X + ACTION_BTN_W + ACTION_BTN_GAP,
+                            ACTION_BTN_Y, ACTION_BTN_W, ACTION_BTN_H))
+
+    def draw_action_buttons(self):
+        """Die beiden Knöpfe, die nichts weiter tun, als ihre Taste zu senden.
+        Sie sind bewusst KEINE eigene Spiellogik – der Klick landet als
+        KEYDOWN in derselben Schleife wie die echte Taste (s. kulturspiel)."""
+        for rect, key in zip(self.action_button_rects(),
+                             ('action_btn_commit', 'action_btn_round')):
+            hov = rect.collidepoint(*self.mouse) if self.mouse else False
+            bg  = (92, 87, 110) if hov else (65, 60, 78)
+            brd = (155, 145, 178) if hov else (100, 90, 112)
+            pygame.draw.rect(self.screen, bg,  rect, border_radius=6)
+            pygame.draw.rect(self.screen, brd, rect, 1, border_radius=6)
+            txt = self.font_small.render(T(key), True, TEXT_LIGHT)
+            self.screen.blit(txt, (rect.centerx - txt.get_width() // 2,
+                                   rect.centery - txt.get_height() // 2))
+
     def _draw_pack_triangle(self, step, cx, cy):
         """Drei Mini-Ressourcen als kleines Dreieck: Geld links,
         Vorrat oben-rechts, Reliquie unten-rechts. Worauf der Zeiger
@@ -2644,7 +3876,31 @@ class Renderer:
         overlay.fill((0, 0, 0, 190))
         self.screen.blit(overlay, (0, 0))
 
-        box_w, box_h = 680, 300
+        # Kampagnenspezifische Glückwunsch-Zeilen: Samhain (Original) bezwungen
+        # bzw. Beltane geschafft mit Hinweis auf das unerbittliche Original.
+        # Samhain bekommt eine dritte Zeile: die eigentliche Kür ist die geglückte
+        # Flucht mit dem Gefallenen Engel. Beltane bleibt bewusst, wie es war –
+        # dort wartet ja noch das Original.
+        mode = difficulty.get()
+        absaetze = [T(f'all_unlocked_{mode}_line1'), "",
+                    T(f'all_unlocked_{mode}_line2')]
+        if mode == 'samhain':
+            absaetze += ["", T('all_unlocked_samhain_line3')]
+
+        # Umbruch VOR der Geometrie: die Kiste wächst mit dem Text (auch mit den
+        # längeren EN/ES-Fassungen), statt ihn unten abzuschneiden.
+        box_w  = 680
+        line_h = self.font_big.get_height() + 6
+        lines  = []
+        for absatz in absaetze:
+            if not absatz:
+                lines.append("")
+            else:
+                lines += self._wrap_text(absatz, self.font_big, box_w - 60,
+                                         max_lines=4)
+        text_h = sum(10 if not ln else line_h for ln in lines)
+        # 105 = Titelblock darüber, 125 = Abstand + Knopf + Rand darunter.
+        box_h = max(300, 105 + text_h + 125)
         box_x = (WIDTH - box_w) // 2
         box_y = (HEIGHT - box_h) // 2
         box_rect = pygame.Rect(box_x, box_y, box_w, box_h)
@@ -2654,14 +3910,6 @@ class Renderer:
         title = self.font_huge.render(T('all_unlocked_title'), True, (230, 195, 80))
         self.screen.blit(title, (box_rect.centerx - title.get_width() // 2, box_y + 24))
 
-        # Kampagnenspezifische Glückwunsch-Zeilen: Samhain (Original) bezwungen
-        # bzw. Beltane geschafft mit Hinweis auf das unerbittliche Original.
-        mode = difficulty.get()
-        lines = [
-            T(f'all_unlocked_{mode}_line1'),
-            "",
-            T(f'all_unlocked_{mode}_line2'),
-        ]
         ty = box_y + 105
         for line in lines:
             if not line:
@@ -2669,7 +3917,7 @@ class Renderer:
                 continue
             surf = self.font_big.render(line, True, (225, 210, 170))
             self.screen.blit(surf, (box_rect.centerx - surf.get_width() // 2, ty))
-            ty += surf.get_height() + 6
+            ty += line_h
 
         btn_w, btn_h = 140, 44
         btn_rect = pygame.Rect(box_rect.centerx - btn_w // 2,
@@ -3565,8 +4813,9 @@ class Renderer:
                 if gs.ablenkung_blocked(sp.card):
                     affordable = False
                 # Erleuchtung+: Speicherkarte ist ein gültiges Ablege-Ziel → grün
-                # umranden (wie Nicht-Quell-Hauptslots).
-                if gs.pending_erleuchtung_discard is not None:
+                # umranden (wie Nicht-Quell-Hauptslots). Schließer ausgenommen.
+                if (gs.pending_erleuchtung_discard is not None
+                        and gs._erleuchtung_discard_erlaubt(sp.card)):
                     pygame.draw.rect(self.screen, (60, 200, 120),
                                      (x - 3, y - 3, CARD_W + 6, CARD_H + 6),
                                      3, border_radius=8)
@@ -3589,7 +4838,11 @@ class Renderer:
                     pygame.draw.rect(self.screen, brd,
                                      (x - 3, y - 3, CARD_W + 6, CARD_H + 6),
                                      3, border_radius=8)
-                self.draw_sprite(sp, selected_order=order, affordable=affordable)
+                # Karenz-Karte: gewählt, aber noch ohne Auswahl-Optik (s.
+                # gamestate.auto_commit_pending_on).
+                self.draw_sprite(sp, affordable=affordable,
+                                 selected_order=(0 if gs.auto_commit_pending_on('storage', si)
+                                                 else order))
                 self._draw_kombi_flash(gs, sp.card, x, y)
 
             lbl_below = self.font_label.render(T('storage_slot', n=si+1), True, TEXT_LIGHT)
@@ -3641,6 +4894,15 @@ class Renderer:
     # ── Master-Draw ───────────────────────────────────────────────────────────
 
     def draw(self, gs):
+        # Todesanimation: ab dem zweiten Frame wird das Brett gar nicht mehr
+        # gezeichnet, sondern nur noch sein Schnappschuss von der Sekunde des
+        # Spielendes. Der erste Frame läuft normal durch und wird unten
+        # (bei gs.game_over) eingefroren.
+        da = gs.death_anim
+        if da is not None and da.board_snapshot is not None:
+            self.draw_death_anim(gs)
+            return []
+
         self.screen.fill(BG_COLOR)
 
         # Dynamische Wissen-Schwellenwerte vom GameState übernehmen
@@ -3705,13 +4967,21 @@ class Renderer:
         else:
             self.draw_empty_pile(DRAW_X, DRAW_Y, T('pile_draw'))
 
-        if gs.discard_pile:
-            top = gs.discard_pile[-1]
-            self.draw_card(top, DISC_X, DISC_Y, selected_order=0, affordable=False, bpm=60)
-            num = self.font_label.render(T('pile_disc_label', n=len(gs.discard_pile)), True, TEXT_LIGHT)
+        # Die schuldige Karte der Todesanimation wird hier ausgeblendet: sie
+        # fliegt gleich als eigenes Bild von genau dieser Stelle los und darf
+        # nicht doppelt im eingefrorenen Brett stehen bleiben.
+        _disc = gs.discard_pile
+        if da is not None and da.hides_discard_top:
+            _disc = _disc[:-1]
+        if _disc:
+            self.draw_card(_disc[-1], DISC_X, DISC_Y, selected_order=0, affordable=False, bpm=60)
+            num = self.font_label.render(T('pile_disc_label', n=len(_disc)), True, TEXT_LIGHT)
             self.screen.blit(num, (DISC_X + 5, DISC_Y + CARD_H + 4))
+            self.disc_browse_rect = (self._draw_browse_triangle(DISC_X, DISC_Y)
+                                     if gs.pile_browse is None else None)
         else:
             self.draw_empty_pile(DISC_X, DISC_Y, T('pile_disc'))
+            self.disc_browse_rect = None
 
         self.draw_weitere_optionen_pile(gs)
         self.draw_archiv_pile(gs)
@@ -3768,9 +5038,10 @@ class Renderer:
                         affordable = False
                     if gs.ablenkung_blocked(card):
                         affordable = False
-                unlocked     = erleuchtung or preview['wissen'] >= self._slot_thresholds[i]
+                unlocked     = erleuchtung or preview['wissen'] >= gs._effective_slot_threshold(i)
                 danger_unsel = (card.card_type == CT_DANGER and unlocked and affordable and not order)
-                if erl_idx is not None and i != erl_idx:
+                if (erl_idx is not None and i != erl_idx
+                        and gs._erleuchtung_discard_erlaubt(card)):
                     pygame.draw.rect(self.screen, (60, 200, 120),
                                      (x - 3, y - 3, CARD_W + 6, CARD_H + 6),
                                      3, border_radius=8)
@@ -3802,7 +5073,9 @@ class Renderer:
                 slot_bpm  = 60 + 120 * (i + 1) / 12
                 slot_lift = 10 + 10 * i / 11
                 self.draw_sprite(sp,
-                                 selected_order=order,
+                                 # Karenz-Karte ohne Auswahl-Optik, s.o.
+                                 selected_order=(0 if gs.auto_commit_pending_on('slot', i)
+                                                 else order),
                                  affordable=affordable,
                                  highlight_danger=danger_unsel,
                                  force_face_up=erleuchtung,
@@ -3814,27 +5087,33 @@ class Renderer:
             # Karte. Liegt eine Karte offen, wird die Anforderung zuverlässig
             # ausgeblendet – auch wenn Wissen und Schwelle durch Push-/Flip-
             # Timing kurzzeitig auseinanderlaufen.
-            if not erleuchtung and gs.resources['wissen'] < self._slot_thresholds[i]:
+            if not erleuchtung and gs.resources['wissen'] < gs._effective_slot_threshold(i):
                 covered = sp is None or (sp.face_down and not sp.flipping)
                 if covered:
                     self.draw_locked_overlay(i, x, y)
             rect = pygame.Rect(x, y, CARD_W, CARD_H)
             self.slot_rects.append((rect, i))
-            # Switch-Pfeil unten rechts: einfache Option umdrehen → Gegenkarte.
+            # Switch-Pfeil unten MITTIG: einfache Option umdrehen → Gegenkarte.
             # Erscheint auf jeder sichtbaren, gelandeten Option mit Gegenkarte –
             # in beiden Spielfassungen. Kosten je Fassung (Standard 5 Vorrat,
             # TESTVERSION 3 Wissen) werden als so viele pulsierende Ressourcen-
             # kreise in der jeweiligen Ressourcenfarbe animiert.
+            # Die Mitte ist frei, weil _count_effect_lines für Karten mit
+            # gegenkarte_key SWITCH_ARROW_LINES Zeilen reserviert – die
+            # Produktkreise rücken dafür nach oben.
             if (sp is not None and not sp.face_down
                     and getattr(sp.card, 'gegenkarte_key', None) is not None):
                 # An die TATSÄCHLICHE Kartenposition (sp.x/sp.y) ankern, nicht an
                 # den festen Slot – sonst springt der Pfeil bei Förderband-/Flip-
                 # Bewegung. Bei gelandeter Karte ist sp.x/sp.y ≈ SLOT_X/SLOT_Y.
                 cx0, cy0 = int(sp.x), int(sp.y)
-                sax = cx0 + CARD_W - 22
-                say = cy0 + CARD_H - 42        # etwas hochgesetzt
+                sax = cx0 + CARD_W // 2
+                say = cy0 + CARD_H - 48        # in den reservierten Streifen
                 cost_res, cost_amt = gs.switch_cost()
-                can_flip  = gs.resources.get(cost_res, 0) >= cost_amt
+                # Einzige Quelle für „geht das gerade?" – deckt Kosten (während
+                # einer Auswahl gegen den Rest gerechnet), die 2-Sekunden-
+                # Sperrfrist nach einem Wechsel und die eigene Vorauswahl ab.
+                can_flip  = gs.can_flip(i)
                 base_col  = RESOURCE_COLORS.get(cost_res, (80, 130, 220))
                 grey_col  = (95, 92, 100)
                 dot_y     = say + 18           # Ressourcenkreise unter dem Pfeil
@@ -3881,6 +5160,23 @@ class Renderer:
                                            for c in base_col))
 
                 self.switch_arrow_rects.append((hit_rect, i))
+                # Hover über dem Pfeil zeigt die Gegenkarte als Projektion an
+                # (dieselbe Kette wie bei genannten Kartennamen). Der Schlüssel
+                # ist hier ein Kartenname aus BASE_OPTION_DATA statt eines
+                # Insert-Keys – make_preview_card löst beides auf.
+                # Bewusst UNABHÄNGIG von can_flip: sehen darf man immer, was man
+                # bekäme; bezahlbar sein muss es nur zum Klicken.
+                # STRENG: verlässt der Zeiger den Pfeil, ist die Gegenkarte
+                # sofort wieder weg – sonst klebte sie an der ganzen Karte,
+                # obwohl man längst wieder das Original liest.
+                self._card_ref_rects.append(
+                    (hit_rect, sp.card.gegenkarte_key,
+                     pygame.Rect(cx0, cy0, CARD_W, CARD_H), True))
+
+        # Tauschgriffe: NACH den Slots, damit sie über den Kartenrändern liegen,
+        # aber VOR den fliegenden Karten – eine Karte im Flug soll den Griff
+        # verdecken, nicht umgekehrt.
+        self.draw_swap_handles(gs)
 
         for sp in gs.flying_cards:
             self.draw_sprite(sp,
@@ -3891,8 +5187,10 @@ class Renderer:
 
         self.draw_resource_bar(gs)
         self.draw_abreise_panel(gs)
+        self.draw_action_buttons()
 
         self.draw_flying_resources(gs)
+        self.draw_auto_push_counter(gs)
         self.draw_erleuchtung_prompt(gs)
         self.draw_card_target_prompt(gs)
         # Hover-Tooltips/-Vorschau für das Hauptbrett – aber NICHT, wenn gleich
@@ -3902,11 +5200,16 @@ class Renderer:
             gs.pending_dual is not None
             or gs.pending_folge_choice is not None
             or gs.weitere_viewing is not None
-            or gs.archiv_viewing is not None)
+            or gs.archiv_viewing is not None
+            or gs.pile_browse is not None
+            or gs.ferne_wahl is not None)
         if not _card_overlay_open:
             self.draw_flag_tooltips()
             self.draw_card_hover_preview()
             self.draw_resource_bar_tooltip()
+            self.draw_swap_tooltip(gs)
+        else:
+            self._swap_hover = None
 
         if gs.pending_storage_select is not None:
             self.draw_storage_select_overlay(gs)
@@ -3915,22 +5218,14 @@ class Renderer:
             self.draw_win_screen(gs)
             return []
 
-        if gs.game_over:
-            overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-            overlay.fill((0, 0, 0, 180))
-            self.screen.blit(overlay, (0, 0))
-            msg          = self.font_huge.render(T('lose_title'), True, (230, 60, 60))
-            danger_res   = getattr(gs, 'game_over_danger', None)
-            flavor       = TCard(GAME_OVER_TEXTS.get(danger_res, GAME_OVER_TEXTS['default']))
-            flavor_lines = self._wrap_text(flavor, self.font_big, WIDTH - 240, max_lines=3)
-            hint         = self.font_label.render(T('lose_hint'), True, TEXT_DIM)
-            self.screen.blit(msg, ((WIDTH - msg.get_width()) // 2, HEIGHT // 2 - 90))
-            text_y = HEIGHT // 2 - 22
-            for line in flavor_lines:
-                ls = self.font_big.render(line, True, (240, 200, 200))
-                self.screen.blit(ls, ((WIDTH - ls.get_width()) // 2, text_y))
-                text_y += ls.get_height() + 4
-            self.screen.blit(hint, ((WIDTH - hint.get_width()) // 2, text_y + 14))
+        if da is not None:
+            # Letzter Frame mit lebendigem Brett: samt Systemknöpfen einfrieren,
+            # danach übernimmt die Todesanimation den ganzen Bildschirm.
+            self.draw_ingame_system_buttons(0.0, True, -1, -1)
+            da.board_snapshot = self.screen.copy()
+            self._prepare_death_visuals(gs, da)
+            self.draw_death_anim(gs)
+            return []
 
         if getattr(gs, 'abreise_warning_popup', None):
             return ('abreise_warning', self.draw_abreise_warning_overlay(gs))
@@ -3949,10 +5244,14 @@ class Renderer:
             return self.draw_dual_overlay(gs)
         if gs.pending_folge_choice is not None:
             return self.draw_folge_choice_overlay(gs)
+        if gs.ferne_wahl is not None:
+            return self.draw_ferne_wahl(gs)
         if gs.weitere_viewing is not None:
             return self.draw_weitere_viewing(gs)
         if gs.archiv_viewing is not None:
             return self.draw_archiv_viewing(gs)
+        if gs.pile_browse is not None:
+            return self.draw_pile_browse(gs)
         return []
 
     # ── Hauptmenü & Untermenüs ────────────────────────────────────────────────
@@ -4076,8 +5375,10 @@ class Renderer:
 
     def draw_tutorial_menu(self, hover_idx):
         self._draw_menu_header(T('tut_kap_titel'))
-        labels  = [T('tut_kap1'), T('tut_kap2'), T('tut_kap3'),
-                   T('tut_kap4'), T('tut_kap5')]
+        # Beschriftungen kommen aus derselben Tabelle wie die Einsprung-IDs –
+        # ausgeblendete Bonuskapitel fehlen damit hier automatisch mit.
+        from tutorial import CHAPTER_LABEL_KEYS
+        labels  = [T(k) for k in CHAPTER_LABEL_KEYS]
         btn_h, gap = 72, 20
         total_h = len(labels) * btn_h + (len(labels) - 1) * gap
         start_y = max(130, (HEIGHT - total_h) // 2 + 20)
@@ -4140,7 +5441,8 @@ class Renderer:
     def draw_options(self, hover_key, res_idx: int, fullscreen: bool):
         """Gibt [(rect, key)] zurück.
         key-Werte: 'back', 'fullscreen', ('res', idx), ('lang', code),
-                   'beltane'/'samhain' (Kampagnen-Umschalter)
+                   'beltane'/'samhain' (Kampagnen-Umschalter),
+                   ('clear', 'beltane'|'samhain'|'all') (Fortschritt löschen)
         """
         self._draw_menu_header(T('options_title'))
 
@@ -4258,6 +5560,40 @@ class Renderer:
             hover_key, x0, section_y, diff_bw, rbtn_h, col_gap,
             desc=True, desc_align='left', label=T('diff_label')))
 
+        # ── Fortschritt löschen ────────────────────────────────────────────────
+        # Beschriftung links, die drei Knöpfe rechtsbündig daneben.
+        section_y += rbtn_h + 8 + 2 * (self.font_small.get_height() + 4) + 30
+        clr_lbl = self.font_big.render(T('options_clear'), True, TEXT_DIM)
+        self.screen.blit(clr_lbl, (x0, section_y + (rbtn_h - clr_lbl.get_height()) // 2))
+
+        clr_keys = [('beltane', T('diff_beltane_name')),
+                    ('samhain', T('diff_samhain_name')),
+                    ('all',     T('options_clear_all'))]
+        grp_w  = 420
+        cbtn_w = (grp_w - 2 * col_gap) // 3
+        grp_x  = x0 + btn_w - grp_w
+        for i, (ckey, clabel) in enumerate(clr_keys):
+            rect = pygame.Rect(grp_x + i * (cbtn_w + col_gap), section_y, cbtn_w, rbtn_h)
+            hov  = (hover_key == ('clear', ckey))
+            # Rot statt Blau: das hier löscht etwas.
+            bg  = (135, 55, 55) if hov else (78, 52, 58)
+            brd = (215, 100, 100) if hov else (120, 78, 84)
+            pygame.draw.rect(self.screen, bg,  rect, border_radius=8)
+            pygame.draw.rect(self.screen, brd, rect, 2 if hov else 1, border_radius=8)
+            ct = self.font_label.render(clabel, True, (250, 215, 215))
+            self.screen.blit(ct, (rect.centerx - ct.get_width() // 2,
+                                  rect.centery - ct.get_height() // 2))
+            rects.append((rect, ('clear', ckey)))
+
+        hint = self.font_small.render(T('options_clear_hint'), True, (140, 135, 150))
+        self.screen.blit(hint, (x0, section_y + rbtn_h + 8))
+
+        # ── Auflösungstakt (Regler) ────────────────────────────────────────────
+        section_y += rbtn_h + 8 + hint.get_height() + 28
+        rects.append((self._draw_delay_slider(x0, section_y, btn_w,
+                                              hover_key == 'resolve_delay'),
+                      'resolve_delay'))
+
         # ── Zurück ─────────────────────────────────────────────────────────────
         back_rect = pygame.Rect(x0, HEIGHT - 91, btn_w, 73)
         is_bk_hov = (hover_key == 'back')
@@ -4273,6 +5609,63 @@ class Renderer:
         rects.append((back_rect, 'back'))
 
         return rects
+
+    # ── Regler: Auflösungstakt eines Mehrkarten-Zuges ────────────────────────
+
+    # Höhe der Klickfläche um die Reglerschiene (der Griff ist nur 22 px hoch,
+    # getroffen werden soll aber auch knapp daneben).
+    DELAY_SLIDER_HIT_H = 40
+
+    @staticmethod
+    def delay_slider_value(track_rect, mx):
+        """Wert (Sekunden), der an Mausposition `mx` auf der Schiene steht –
+        in 0,05-Schritten. EINZIGE Umrechnung Pixel → Sekunden; der Zeichner
+        unten benutzt sie rückwärts."""
+        w = max(1, track_rect.width)
+        frac = min(1.0, max(0.0, (mx - track_rect.x) / w))
+        val  = RESOLVE_DELAY_MIN + frac * (RESOLVE_DELAY_MAX - RESOLVE_DELAY_MIN)
+        return round(round(val / 0.05) * 0.05, 2)
+
+    def _draw_delay_slider(self, x, y, w, hover):
+        """Zeichnet den Regler und gibt seine Klickfläche zurück."""
+        cur = settings.get('resolve_delay')
+        try:
+            cur = float(cur)
+        except (TypeError, ValueError):
+            cur = RESOLVE_DELAY_DEFAULT
+        cur = max(RESOLVE_DELAY_MIN, min(RESOLVE_DELAY_MAX, cur))
+
+        lbl = self.font_big.render(T('options_resolve_delay'), True, TEXT_DIM)
+        self.screen.blit(lbl, (x, y))
+        # Dezimaltrenner nach Sprache: 0,30 s im Deutschen und Spanischen.
+        zahl = f"{cur:.2f}"
+        if (settings.get('language') or 'DE') != 'EN':
+            zahl = zahl.replace('.', ',')
+        val = self.font_big.render(T('options_resolve_delay_value', s=zahl),
+                                   True, TEXT_LIGHT)
+        self.screen.blit(val, (x + w - val.get_width(), y))
+
+        track_y = y + lbl.get_height() + 18
+        track   = pygame.Rect(x, track_y, w, 8)
+        pygame.draw.rect(self.screen, (48, 44, 58), track, border_radius=4)
+        frac = ((cur - RESOLVE_DELAY_MIN)
+                / (RESOLVE_DELAY_MAX - RESOLVE_DELAY_MIN))
+        pygame.draw.rect(self.screen, (50, 85, 140),
+                         pygame.Rect(x, track_y, int(w * frac), 8),
+                         border_radius=4)
+        hx = x + int(w * frac)
+        pygame.draw.circle(self.screen, (110, 170, 235) if hover else (150, 145, 175),
+                           (hx, track_y + 4), 11)
+        pygame.draw.circle(self.screen, (20, 18, 28), (hx, track_y + 4), 11, 2)
+
+        hint = self.font_small.render(T('options_resolve_delay_hint'), True,
+                                      (140, 135, 150))
+        self.screen.blit(hint, (x, track_y + 20))
+        # Der Aufrufer braucht die reine Schiene für die Wertumrechnung – die
+        # gibt es über das gemerkte Rechteck, geklickt wird die größere Fläche.
+        self.options_delay_track = track
+        return pygame.Rect(x - 12, track_y + 4 - self.DELAY_SLIDER_HIT_H // 2,
+                           w + 24, self.DELAY_SLIDER_HIT_H)
 
     # ── Scrollbar / Zurück-Hilfen ────────────────────────────────────────────
 
@@ -4471,23 +5864,35 @@ class Renderer:
         rects.append((back_rect, 'back'))
         return rects, per_page, total_rows
 
-    def draw_hs_clear_confirm(self, hover_key):
-        """Halbdurchsichtiges Bestätigungs-Overlay für 'Scores löschen'."""
+    def draw_hs_clear_confirm(self, hover_key, title=None, desc=None):
+        """Halbdurchsichtiges Bestätigungs-Overlay für 'Scores löschen'.
+
+        `title`/`desc` überschreiben die Standardtexte – so nutzt auch das
+        Optionen-Menü („Fortschritt löschen") denselben Dialog. `desc` darf
+        mehrere Zeilen brauchen; der Dialog wächst dann mit."""
+        title = title or T('hs_confirm_title')
+        desc  = desc  or T('hs_confirm_desc')
+
         overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
         overlay.fill((0, 0, 0, 180))
         self.screen.blit(overlay, (0, 0))
 
-        dlg_w, dlg_h = 420, 200
+        dlg_w  = 420
+        lines  = self._wrap_text(desc, self.font_label, dlg_w - 48, max_lines=3)
+        dlg_h  = 200 + max(0, len(lines) - 1) * (self.font_label.get_height() + 4)
         dlg_x = (WIDTH - dlg_w) // 2
         dlg_y = (HEIGHT - dlg_h) // 2
         dlg   = pygame.Rect(dlg_x, dlg_y, dlg_w, dlg_h)
         pygame.draw.rect(self.screen, (55, 48, 68), dlg, border_radius=14)
         pygame.draw.rect(self.screen, (140, 60, 60), dlg, 2, border_radius=14)
 
-        title = self.font_big.render(T('hs_confirm_title'), True, (255, 180, 180))
-        self.screen.blit(title, (dlg.centerx - title.get_width() // 2, dlg_y + 28))
-        desc  = self.font_label.render(T('hs_confirm_desc'), True, TEXT_DIM)
-        self.screen.blit(desc,  (dlg.centerx - desc.get_width() // 2,  dlg_y + 76))
+        ts = self.font_big.render(title, True, (255, 180, 180))
+        self.screen.blit(ts, (dlg.centerx - ts.get_width() // 2, dlg_y + 28))
+        ly = dlg_y + 76
+        for line in lines:
+            ds = self.font_label.render(line, True, TEXT_DIM)
+            self.screen.blit(ds, (dlg.centerx - ds.get_width() // 2, ly))
+            ly += self.font_label.get_height() + 4
 
         btn_w, btn_h = 160, 52
         gap          = 20
@@ -4833,7 +6238,112 @@ class Renderer:
         ltx = self.font_small.render(T('ingame_leave'), True, TEXT_LIGHT)
         self.screen.blit(ltx, (leave_rect.centerx - ltx.get_width() // 2,
                                 leave_rect.centery - ltx.get_height() // 2))
-        return save_rect, leave_rect
+
+        # „?" – Spielzug-Übersicht. Klein und quadratisch direkt rechts daneben.
+        help_rect = pygame.Rect(leave_rect.right + 8, btn_y, btn_h, btn_h)
+        help_hov  = help_rect.collidepoint(mx, my)
+        bg_h  = (92, 87, 110) if help_hov else (65, 60, 78)
+        brd_h = (155, 145, 178) if help_hov else (100, 90, 112)
+        pygame.draw.rect(self.screen, bg_h,  help_rect, border_radius=6)
+        pygame.draw.rect(self.screen, brd_h, help_rect, 1, border_radius=6)
+        htx = self.font_big.render('?', True, TEXT_LIGHT)
+        self.screen.blit(htx, (help_rect.centerx - htx.get_width() // 2,
+                               help_rect.centery - htx.get_height() // 2))
+        return save_rect, leave_rect, help_rect
+
+    # ── Spielzug-Übersicht („?") ─────────────────────────────────────────────
+    #
+    # Legt sich OHNE Abdunklung übers laufende Brett: der Spieler soll sehen,
+    # worauf gezeigt wird. Je anklickbarer Fläche ein Strich und ein kurzer
+    # Satz – die genauen Abläufe stehen anderswo (Schrittleiste, Tooltips),
+    # hier geht es nur um „was kann ich anklicken und was kostet es".
+    #
+    # Einträge: (ankerpunkte, kastenmitte, textschlüssel, kosten, sichtbar).
+    # ankerpunkte: Liste – ein Kasten darf auf mehrere gleichartige Flächen
+    # zeigen (die zwei Speicherslots).
+    # kosten: [(ressource, beschriftung, zurueck)] – zurueck=True zeichnet das
+    # Recycling-Symbol, die Ressource kommt also als KARTE wieder.
+    # sichtbar: Name eines tutorial_hide_-Gates; ist es gesetzt, fehlt das Ziel
+    # gerade auf dem Brett und der Kasten zeigte ins Leere.
+    def _help_callouts(self, gs):
+        space_r, enter_r = self.action_button_rects()
+        alle = [
+            ([(SLOT_X[2] + CARD_W // 2, UPPER_ROW_Y + CARD_H - 40)],
+             (560, 430), 'help_slots', [], None),
+            ([(SLOT_X[3] + CARD_W // 2, SWAP_GAP_TOP + SWAP_HANDLE_H // 2)],
+             (620, 190), 'help_swap', [('kontakt', '1', False)], None),
+            ([(WEITERE_X + CARD_W // 2, WEITERE_Y + CARD_H // 2)],
+             (1520, 250), 'help_ferne', [('kultist', '5', True)],
+             'tutorial_hide_weitere'),
+            ([(ARCHIV_X + CARD_W // 2, ARCHIV_Y + CARD_H // 2)],
+             (1520, 600), 'help_archiv', [('kontakt', '1', False)],
+             'tutorial_hide_archiv'),
+            # Beide Speicherslots: ein Kasten, zwei Striche. Das Geld ist NICHT
+            # recycelt – es kommt nur beim Wieder-Sperren zurück, nicht als
+            # Karte über die Ablage.
+            ([(x + CARD_W // 2, STORE_Y + CARD_H - 30) for x in STORE_X],
+             (1690, 1010), 'help_storage', [('geld', '5/10', False)],
+             'tutorial_hide_storage'),
+            ([space_r.midbottom], (1090, 1010), 'help_space', [], None),
+            ([enter_r.midbottom], (1370, 1010), 'help_enter', [], None),
+        ]
+        return [e for e in alle
+                if e[4] is None or not getattr(gs, e[4], False)]
+
+    def draw_help_overlay(self, gs):
+        for anker, mitte, key, kosten, _ in self._help_callouts(gs):
+            self._draw_help_callout(anker, mitte, T(key), kosten)
+
+    _HELP_R = 13          # Radius der Kostenkreise im Kasten
+
+    def _draw_help_callout(self, anker_liste, mitte, text, kosten):
+        pad   = 10
+        font  = self.font_label
+        ts    = font.render(text, True, TEXT_LIGHT)
+        kw    = 0
+        if kosten:
+            kw = sum(self._HELP_R * 2 + 8 + font.size(lbl)[0] + 12
+                     for _, lbl, _ in kosten)
+        w = ts.get_width() + kw + pad * 2
+        h = max(ts.get_height(), self._HELP_R * 2) + pad * 2
+        box = pygame.Rect(mitte[0] - w // 2, mitte[1] - h // 2, w, h)
+        box.clamp_ip(pygame.Rect(6, 6, WIDTH - 12, HEIGHT - 12))
+
+        # Striche zuerst: sie sollen unter dem Kasten enden, nicht auf ihm.
+        for anker in anker_liste:
+            start = self._rect_edge_point(box, anker)
+            pygame.draw.line(self.screen, (240, 225, 140), start, anker, 2)
+            pygame.draw.circle(self.screen, (240, 225, 140), anker, 5)
+
+        bg = pygame.Surface((box.w, box.h), pygame.SRCALPHA)
+        bg.fill((22, 18, 30, 250))
+        self.screen.blit(bg, box.topleft)
+        pygame.draw.rect(self.screen, (240, 225, 140), box, 2, border_radius=8)
+
+        x = box.x + pad
+        self.screen.blit(ts, (x, box.centery - ts.get_height() // 2))
+        x += ts.get_width() + (12 if kosten else 0)
+        for res, lbl, zurueck in kosten:
+            cx = x + self._HELP_R
+            self.draw_circle_resource(res, cx, box.centery, radius=self._HELP_R)
+            if zurueck:
+                self.draw_card_to_discard(cx, box.centery, self._HELP_R)
+            ls = font.render(lbl, True, TEXT_LIGHT)
+            self.screen.blit(ls, (cx + self._HELP_R + 6,
+                                  box.centery - ls.get_height() // 2))
+            x = cx + self._HELP_R + 6 + ls.get_width() + 12
+
+    @staticmethod
+    def _rect_edge_point(box, ziel):
+        """Punkt auf dem Kastenrand in Richtung ziel – Startpunkt des Strichs."""
+        cx, cy = box.center
+        dx, dy = ziel[0] - cx, ziel[1] - cy
+        if dx == 0 and dy == 0:
+            return box.center
+        sx = (box.w / 2) / abs(dx) if dx else float('inf')
+        sy = (box.h / 2) / abs(dy) if dy else float('inf')
+        s  = min(sx, sy)
+        return int(cx + dx * s), int(cy + dy * s)
 
     # ── Quit-Bestätigung ──────────────────────────────────────────────────────
 

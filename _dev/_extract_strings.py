@@ -53,9 +53,9 @@ for key in INSERT_CARD_DATA:
 for key in SPECIAL_CARD_DATA:
     try: harvest(make_special_card(key))
     except Exception: pass
+try: harvest(make_raecher_card())
+except Exception: pass
 for lv in range(1, 6):
-    try: harvest(make_raecher_card(lv))
-    except Exception: pass
     try: harvest(make_raecher_eternal_card(lv))
     except Exception: pass
 try: harvest(make_schließer_card())

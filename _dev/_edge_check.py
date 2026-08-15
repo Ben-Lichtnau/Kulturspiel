@@ -3,11 +3,20 @@
 Rechnet pro Override die Edge (Summe positiver / Summe negativer Effekte) nach der
 TESTVERSION-Doktrin und meldet Ausreißer. Kein Spielcode – reines Prüfwerkzeug.
 
-Doktrin:  geld 1, vorrat 0,65, kultist 1,5, wissen 1,5, reliquie 5, kontakt 3,
+Doktrin:  geld 1, vorrat 0,65, kultist 1,5, wissen 4, reliquie 5, kontakt 3,
           verdacht ±1 (Gewinn negativ, Entfernen positiv).
           Edukt recyc=True ×0,30 ; Produkt recyc=True ×0,50 ; Produkt 'inf' ×2,2.
+          Edukt recyc='req' (Voraussetzung, Mittellinie): n^1,3 × Wert × 0,40.
+          ZÜGE (Flag zuege_N): 0,40 × 1,3^N für N GANZE Züge – exponentiell,
+          also fast gratis bei ein paar Zügen und erst bei langen Karten teuer.
+          Gefahrenstufe: +1 Level = −8 (Strafe), −1 Level = +8 (Vorteil).
           Ziel-Edge 1,20 (Band 1,05–1,35) ; Blutmond 1,40 (Band 1,25–1,55).
           Reliquien-KAUF (einfache Option, reliquie nur im Produkt) darf nah/unter 1.
+
+Dieses Werkzeug rechnet die Zugkosten NICHT mit – es prüft nur die
+TESTVERSION-Overrides, und die tragen keine zuege_-Flags. Die betroffenen
+Karten (fünf in BASE_OPTION_DATA plus die sechs Berufe) sind in carddata
+einzeln durchgerechnet kommentiert.
 
 Start:  python _dev/_edge_check.py
 """
@@ -20,7 +29,7 @@ config.TESTVERSION = True
 import carddata
 from carddata_test import OPTION_OVERRIDES, GOD_OVERRIDES, INSERT_OVERRIDES, SPECIAL_OVERRIDES
 
-VAL = {'geld': 1, 'vorrat': 0.65, 'kultist': 1.5, 'wissen': 1.5,
+VAL = {'geld': 1, 'vorrat': 0.65, 'kultist': 1.5, 'wissen': 4,
        'reliquie': 5, 'kontakt': 3, 'verdacht': 1}
 
 
@@ -38,6 +47,13 @@ def edge(inputs, outputs):
         if r == 'verdacht':
             pos += n                      # Verdacht entfernen = positiv
         else:
+            if rc == 'req':
+                # Voraussetzung: kein Preis, sondern eine Schwelle. Überlinear,
+                # weil das Wissenseinkommen gedeckelt ist und das Zeitfenster
+                # der Nutzbarkeit mit der Höhe schrumpft (s. carddata-Kopf).
+                v = (n ** 1.3) * _rval(r) * 0.40
+                neg += v
+                continue
             v = _rval(r) * n
             if rc is True:
                 v *= 0.30

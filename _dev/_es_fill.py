@@ -76,7 +76,6 @@ TRANSLATIONS: dict[str, str] = {
     'storage_slot':      'Bóveda {n}',
 
     # ── Runde-1-Infokarte ────────────────────────────────────────────────────
-    'runde1_info': 'Esta ronda: todas las opciones van al descarte. Los peligros no crecen.',
 
     # ── Dual-Overlay ─────────────────────────────────────────────────────────
     'dual_title_pay':    'Pago',
@@ -218,8 +217,7 @@ TRANSLATIONS: dict[str, str] = {
     'card_fx_steigt_nicht':        'No crece por sí sola',
 
     # ── Karten-Effekttexte (Forts.) ──────────────────────────────────────────
-    'card_fx_mond_pushoff_1':  'Sin usar: −{lv} Flaqueza y Herida,',
-    'card_fx_mond_pushoff_2':  'luego mejora',
+    'card_fx_mond_pushoff':    'Sin usar: mejora',
     'card_fx_raserei_pushoff': 'Sin usar: Herida ↑',
     'card_fx_alle_gefahren_0': 'Todos los peligros → 0',
     'card_fx_alle_gefahren_set':'Todos los peligros de recurso → Niv.{lv}',
@@ -296,7 +294,6 @@ TRANSLATIONS: dict[str, str] = {
     'tut_s11_text': "¡Parte 1 completada!\n\nYa conoces los fundamentos: robar cartas, usar opciones, completar una ronda.\n\nPero aún no hemos terminado: quedan por aprender las cartas de recurso, más montones y las bóvedas.",
     'tut_s12_text': "Reconstruimos un momento el tablero para mostrar las siguientes mecánicas.",
     'tut_s13_text': "Las cartas con fondo verde son cartas de recurso. Son pasivas: no puedes pulsarlas.\n\nEn cuanto llegan al montón de descarte, entregan su recurso automáticamente y desaparecen.\n\nMira: entra una carta de Adepto normal. Vale 1 Adepto.",
-    'tut_s14_text': "En cada carta ves pequeños estandartes de color: son los distintivos. Muestran las propiedades de la carta:\n\n• PASIVA  →  no se puede pulsar\n• RECURSO  →  entrega recurso al descartarse\n• RECURRENTE  →  va al descarte aun sin usar\n• … y algunos más.\n\nPasa el ratón sobre un distintivo para leer su explicación.",
     'tut_s15_text': "Aquí llega otra carta de recurso: ∞×2 Adepto.\n\nImportante: las cartas de recurso pueden tener distintos valores. El número tras el símbolo × indica cuántas unidades entregan en cada llegada al descarte; esta, pues, aporta 2 Adeptos de golpe.\n\nEl signo ∞ significa que la carta no desaparece al descartarse, sino que vuelve a estar en el montón en la ronda siguiente.\n\nAl barajar, las cartas ∞ del mismo tipo se agrupan.",
     'tut_s16_text': "Mira: aquí llega un montón nuevo: Más opciones.\n\nEn él reposan cartas que aún no están en tu mazo.\n\nEn cada barajada, las 4 cartas superiores de este montón se mezclan automáticamente con el montón de robo, por sí solas.\n\nSi no quieres esperar: con 3 Adeptos puedes ver ahora mismo las 5 cartas superiores y llevarte una a tu mazo. Los Adeptos los recuperas en la ronda siguiente, así que solo te desprendes de ellos un tiempo.",
     'tut_s17_text': "Necesitas 3 Adeptos para mirar el montón de Más opciones.\n\nAhora mismo no tienes ninguno, pero en el tablero están tus dos cartas de recurso de Adepto (valor 1 + ∞×2). En cuanto lleguen al montón de descarte, juntas darán suficiente.\n\nAsí que pulsa Espacio para empujar las cartas hasta que caigan por la derecha y entreguen Adeptos.",
@@ -375,7 +372,6 @@ TRANSLATIONS: dict[str, str] = {
     'BLUTMOND':         'LUNA DE SANGRE',
     'RÄCHER IN KETTEN': 'AZOTE EN CADENAS',
     'RITUAL':           'RITO',
-    'UNVERWUNDBAR':     'INVULNERABLE',
     'ABNUTZUNG':        'DESGASTE',
     'VERGÄNGLICH':      'PERECEDERA',
 
@@ -454,8 +450,8 @@ TRANSLATIONS: dict[str, str] = {
         'Carta de Rito: los Ritos son Ardides especiales. Si una carta se descarta sin usar, surge un Azote de los Dioses y todas las cartas de ese Rito quedan destruidas.',
     'Schwindend – wenn diese Gefahr abgewendet (genutzt) wird, sinkt sie um 1 Level.':
         'Menguante – cuando este peligro se repele (se usa), baja 1 nivel.',
-    'Schützt – blockiert Schwäche-/Verletzungs-Upgrades (je 1 Leben) und fängt tödliche Gefahren ab, statt dass du verlierst. Das Abfangen kostet Leben je nach Gefahrstärke; bei 0 Leben löst er sich auf.':
-        'Ampara – bloquea las mejoras de Flaqueza/Herida (1 vida cada una) e intercepta los peligros mortales en lugar de que pierdas. La intercepción cuesta vidas según la fuerza del peligro; con 0 vidas se disuelve.',
+    'Schützt – es springt immer nur EIN Schützer an: der äußerste (kleinster Slot, Speicher zuletzt). Er blockiert Schwäche-/Verletzungs-Zuwachs für je 1 Leben und fängt tödliche Gefahren ab, statt dass du verlierst – das kostet pauschal 5 Leben. Bei 0 Leben löst er sich auf.':
+        'Ampara – solo salta UN protector: el más externo (la ranura menor, las bóvedas al final). Bloquea el aumento de Flaqueza/Herida por 1 vida cada uno e intercepta los peligros mortales en lugar de que pierdas – ello cuesta 5 vidas fijas. Con 0 vidas se disuelve.',
     'Speicherbar – kann trotz Passivität auf einen Speicherslot abgelegt und wieder herausgenommen werden.':
         'Guardable – pese a ser pasiva, puede depositarse en una bóveda y retirarse de nuevo.',
     'Tödlich – erreicht diese Karte UNGENUTZT den Ablagestapel, ist das Spiel verloren.':
@@ -464,8 +460,6 @@ TRANSLATIONS: dict[str, str] = {
         'El Espejo Negro invierte los cambios de peligro, tanto al alza como a la baja. Por recurso puede hacerlo dos veces; el tercer cambio lo rompe.',
     'Verschwindet, sobald kein Rächer in Ketten mehr im Spiel ist.':
         'Desaparece en cuanto ya no queda ningún Azote en Cadenas en juego.',
-    'Solange sichtbar: Ungenutzte Gefahren bringt keine Niederlage, außer in einem speziellen Fall...':
-        'Mientras esté visible: los peligros sin usar no traen la derrota, salvo en un caso especial...',
     'Wenn eine Gefahr hoch- oder runtergestuft wird (kein SET), invertiert der Spiegel die Richtung. Pro Ressource kann er dies zweimal tun (Leichter Kratzer → Tiefer Riss). Beim dritten Mal wird er zerstört statt zu invertieren. Wirkt auf alle 7 Ressourcen sowie Schwäche und Verletzung.':
         'Cuando un peligro sube o baja de nivel (no un SET), el Espejo invierte la dirección. Por recurso puede hacerlo dos veces (Leve Rasguño → Grieta Profunda). A la tercera, se destruye en vez de invertir. Afecta a los 7 recursos, además de a la Flaqueza y la Herida.',
 

@@ -12,6 +12,9 @@ _defaults = {
     'fullscreen':     False,
     'language':       'DE',  # Sprache: 'DE' | 'EN' | 'ES'
     'difficulty':     'samhain',  # Kampagne: 'beltane' (einfach) | 'samhain' (schwer, Original)
+    # Abstand, in dem die Karten eines Mehrkarten-Zuges nacheinander aufgelöst
+    # werden (Sekunden). Regler in den Optionen, Grenzen s. config.
+    'resolve_delay':  1.0,
 }
 _data: dict = {}
 
@@ -40,6 +43,14 @@ def get(key):
 
 def set(key, value):
     _data[key] = value
+    save()
+
+
+def reset():
+    """Setzt ALLE Einstellungen auf die Auslieferungswerte zurück
+    (Optionen → „Fortschritt löschen: Alles")."""
+    global _data
+    _data = dict(_defaults)
     save()
 
 

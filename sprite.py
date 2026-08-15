@@ -47,6 +47,11 @@ class CardSprite:
         self.flipping   = False
         self.flip_to    = face_down   # Zielzustand am Flip-Mittelpunkt
 
+        # Sperrfrist des Wechselpfeils (Sekunden), s. GameState.FLIP_COOLDOWN.
+        # Sitzt auf dem Sprite, weil die Karte den Platz wechseln kann – der
+        # Slot-Index wäre die falsche Bezugsgröße.
+        self.flip_cooldown = 0.0
+
         self.destroying = False
         self.particles  = []   # Compat-Feld (Scherben-Anim nutzt es nicht)
 

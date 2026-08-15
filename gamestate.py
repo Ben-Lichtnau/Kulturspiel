@@ -3,6 +3,7 @@
 import random
 
 import config
+import settings
 from config import (
     WIDTH, HEIGHT,
     CT_OPTION, CT_RESOURCE, CT_GOD, CT_DANGER, CT_CHOICE,
@@ -11,15 +12,24 @@ from config import (
     WEITERE_X, WEITERE_Y, ARCHIV_X, ARCHIV_Y,
     ANIM_SHIFT, ANIM_TO_DISC, ANIM_FROM_DRAW,
     RES_NAMES, RES_ORDER,
+    DUAL_PSEUDO_RES, SCHWELLEN_BASIS,
     CARD_W, CARD_H,
     RESOURCE_BAR_X, RESOURCE_BAR_Y, RESOURCE_BAR_SPACING,
     ABREISE_BTN_X, ABREISE_BTN_Y, ABREISE_BTN_W, ABREISE_BTN_H,
     STORE_X, STORE_Y, STORE_COSTS,
+    WUNDEN_DECK_X, WUNDEN_DECK_Y,
+    DBLCLICK_MS,
 )
+from deathanim import DeathAnimation
 from carddata import (
     BASE_OPTION_DATA, GOD_OPTION_RESOURCES, ALL_DANGER_RESOURCES,
     STATISCHE_GEFAHREN, KOMBI_GROUPS, RESSOURCENGEFAHREN,
+    KASKADEN_BEGLEIT_GEFAHREN, WUNDE_COUNT, SCHWARZE_WUNDE_NAME,
+    SCHWARZE_WUNDE_TIP,
+    INSERT_CARD_DATA,
     SPIEGEL_SCHLIFF_BASIS,
+    RASEREI_BASIS, RASEREI_VERDACHT_JE_KULTIST,
+    BUERGERKRIEG_START,
 )
 
 
@@ -77,20 +87,16 @@ def _involves_res(card, res):
             return True
     return False
 from cards import (
+    make_wunde_card,
     make_option_card, make_divine_option_card,
     make_danger_card, make_raecher_card, make_raecher_eternal_card,
     make_resource_card, make_insert_card, make_special_card, make_schließer_card,
     make_gegenkarte,
-    razzia_cost, MAX_DANGER_LEVEL, danger_max_level, kfm_round,
+    razzia_cost, MAX_DANGER_LEVEL, danger_max_level, kfm_round, wissen_floor_wert,
     DISP_KEEP, DISP_EINMALIG, DISP_ABNUTZUNG, DISP_VERGAENGLICH,
-    SIMPLE_FLAG_ATTRS,
+    SIMPLE_FLAG_ATTRS, unerbittlich_display_tags, set_schützer_fixplatz,
 )
 from sprite import CardSprite, InfoCardSprite
-
-# Ausnahmezustand (Bürgerkrieg): diese Standard-Edukte werden recycelt, solange
-# eine sichtbare Karte mit dem Flag im Spiel ist. Verdacht/Schwäche/Verletzung
-# bleiben außen vor. Quelle für effective_inputs (Anzeige) UND Commit (Wirkung).
-AUSNAHMEZUSTAND_RECYC_RES = {'geld', 'vorrat', 'wissen', 'kontakt', 'kultist', 'reliquie'}
 
 
 def start_deck_prio_counts(character):
@@ -152,12 +158,22 @@ class GameState:
         self.pending_card_target         = None
         self.weitere_viewing             = None
         self.archiv_viewing          = None
+        # Nachschlage-Overlay für Ablage und Archiv (reines Ansehen, ändert
+        # nichts): {'pile': 'discard'|'archiv', 'page': int}
+        self.pile_browse                 = None
+        # ferne_wahl: das Rundenende-Auswahlinterface der Fernen Zukunft.
+        #   {'cards': [Karte|None ×10], 'phase': 'wahl'|'opfer', 'offen': int}
+        # _ferne_picks: None = für diesen Reshuffle noch nicht gefragt,
+        #   Liste = fertig gewählt (wird im Reshuffle eingemischt und geleert).
+        self.ferne_wahl                  = None
+        self._ferne_picks                = None
         self.flying_resources            = []
         self.game_over                   = False
         self.game_over_danger            = None  # welche Ressource hat game_over ausgelöst
         self.game_over_card_name         = None  # Name der tödlichen Gefahrkarte
         self.game_over_card_level        = 1     # danger_level der tödlichen Karte
         self.game_over_card_count        = 1     # Cluster-Größe (für Lv.5: 1/2/4/8…)
+        self.death_anim                  = None  # DeathAnimation, s. _start_death_anim
         self.game_won                    = False
         self.win_score                   = 0
         self.char_name = character.get('name', 'Unbekannt') if character else 'Unbekannt'
@@ -168,6 +184,9 @@ class GameState:
         self.abreise_step    = 0      # 0=geld  1=vorrat  2=reliquie
         self.abreise_fail    = None   # None | 'geld' | 'vorrat'
         self._abreise_card_spawned = False  # einmal Abreise-Karte ausgelöst?
+        # Schritte, die der Unerbittliche Rächer nach diesem Commit vorrückt
+        # (zwischen _execute_commit und _finalize_commit gemerkt).
+        self._schergen_schritte = 0
         self.abreise_warning_popup = None   # Flavor-Popup-Text (oder None)
         # ── push(N): automatische Zusatz-Zugbestätigungen ─────────────────────
         # Eine Karte mit Flag 'push_N' löst nach ihrem Zug N WEITERE Commits aus
@@ -179,11 +198,30 @@ class GameState:
         self.auto_push_timer             = 0.0
         self.auto_push_flush             = False
         self.AUTO_PUSH_INTERVAL          = 0.8
+        # Reine Aufhäng-Sicherung, s. start_auto_push.
+        self.AUTO_PUSH_MAX               = 50
+        # ── Doppelklick-Karenz vor dem Auto-Commit ───────────────────────────
+        # Eine „X Züge"-Karte (ganzer_zug) bestätigt den Zug von selbst, sobald
+        # man sie anklickt. Genau das machte sie unspeicherbar: der zweite Klick
+        # eines Doppelklicks kam immer zu spät, der Zug war schon durch. Deshalb
+        # wird der Auto-Commit jetzt nur noch VORGEMERKT und feuert erst nach
+        # AUTO_COMMIT_DELAY – lange genug, dass ein Doppelklick (Slot ⇄ Speicher)
+        # ihn abfangen kann. Der Wert muss über dem Doppelklick-Fenster der
+        # Hauptschleife (DBLCLICK_MS) liegen, sonst gewinnt der Timer das Rennen.
+        self._auto_commit_pending        = None   # None | {'kind','idx'}
+        self._auto_commit_timer          = 0.0
+        self.AUTO_COMMIT_DELAY           = DBLCLICK_MS / 1000.0 + 0.05
         # ── Flip-Kauf („Lies die Litanei rückwärts") ──────────────────────────
         # _flip_cards enthält die id() der Karten, die in DIESEM Zug verdreht
         # gelesen werden. Die Kartendaten selbst bleiben unangetastet – getauscht
         # wird ausschließlich beim Auslesen (effective_inputs/-outputs) und beim
         # Anwenden der Gefahr-Deltas (_apply_danger_mods).
+        # ── Wunden-Pool (Verletzungs-Kaskade) ─────────────────────────────────
+        # Die 12 Fixplätze, die noch NICHT als Wunde im Spiel liegen. Der Pool
+        # liegt außerhalb des Spiels (WUNDEN_DECK_X/Y, links neben dem Bild).
+        # Jede Verletzungsstufe nimmt einen Platz heraus, jedes Auskurieren legt
+        # alle zurück – mehr als 12 Wunden kann es damit nie geben.
+        self.wunden_pool                 = list(range(1, WUNDE_COUNT + 1))
         self._flip_cards                 = set()
         self.flip_hover_id               = None   # vom Renderer je Frame gesetzt
         self.flip_angles                 = {}     # id(sprite) → Winkel in Grad
@@ -208,6 +246,9 @@ class GameState:
         self.waechter_heartbeat_t   = 0.0   # Countdown (5→0) für Schutz-Herzschlag
         self.waechter_heartbeat_bpm = 180   # BPM der Herzschlag-Animation
         self._schützer_busy_count   = 0     # >0: Schützer-Abfang-Flug läuft (Input gesperrt)
+        # Ausfall des Unerbittlichen gegen einen verankerten Schützer
+        # (s. _raecher_ausfall): {'sp','heim','opfer','phase','rest'} oder None.
+        self._raecher_lunge         = None
 
         # ── Lange-Hand-Modus ──────────────────────────────────────────────────
         self.lange_hand_mode = False   # Spieler wählt Karten für LANGFRISTIG TÖDLICH
@@ -217,6 +258,10 @@ class GameState:
 
         # ── Knochenverwertung: laufender Kultisten-Rabatt ──────────────────────
         self._knochenverwertung_rabatt = 0  # Anzahl verbrauchter Kultisten bei sichtbarer Karte
+
+        # ── Raserei: Wasserstände für den Live-Nachschub (s. _tick_raserei_live)
+        self._raserei_kultist_watermark = 0
+        self._raserei_vorrat_watermark  = 0
 
         # ── Speicherslots ─────────────────────────────────────────────────────
         self.storage_slots          = [None, None]   # CardSprite oder None
@@ -228,9 +273,13 @@ class GameState:
         # den Zustand (landen immer) und lassen storage_active unangetastet.
         self.storage_active         = [False, False]
 
-        self.push_off_to_discard_rounds  = 1   # nach N Reshuffles gehen Optionen normal auf Unbenutzt
-        self.first_reshuffle_done        = False
-        self.runde1_info_sprite          = InfoCardSprite(ARCHIV_X, ARCHIV_Y)
+        # Startschutz: so viele Reshuffles lang gehen ungenutzte Optionen noch
+        # auf die Ablage statt ins Archiv. Standard 0 – das frühere „Archiv noch
+        # geschlossen" der ersten Runde ist ersatzlos entfallen; einzig der
+        # Agent bringt Schutz mit (s. _apply_character), und nur dann liegt auch
+        # die Infokarte auf dem Archiv.
+        self.push_off_to_discard_rounds  = 0
+        self.schutz_info_sprite          = None
 
         # Gottesoptionen-Level: aktuell angezeigtes Level je Ressource
         self.god_levels  = {r: 1 for r in GOD_OPTION_RESOURCES}
@@ -246,6 +295,20 @@ class GameState:
         self._dual_for_selection = False  # True: aktueller Queue ist Klick-Zeit-Auflösung
         self._gain_steps   = []     # während _apply_slot_card gesammelte Produkt-Wahlen
         self._commit_recyc = {}
+        # ── Getaktete Auflösung eines Mehrkarten-Commits ─────────────────────
+        # Bestätigt der Spieler mehrere Karten auf einmal, werden sie NICHT
+        # mehr in einem Frame abgearbeitet, sondern der Reihe nach im Abstand
+        # von resolve_delay Sekunden (Optionen: 0,1–1,0 s). Nur so ist zu
+        # sehen, WELCHE Karte welchen Effekt ausgelöst hat.
+        self._resolve_queue  = []    # noch offene Auswahl-Einträge dieses Commits
+        self._resolve_timer  = 0.0
+        self._resolve_finish = None  # Callback, wenn die Queue leer ist
+        self._retired_any    = False # hat mindestens eine Karte ihren Platz verlassen?
+        self._aura_snapshot  = None  # eingefrorene Auren für die Dauer eines Zuges
+        # Nachgelagerte Wunden: erst den ganzen Push abwickeln, dann einfliegen
+        # (s. _ziehe_wunde / _tick_wunden_queue).
+        self._wunden_queue   = []
+        self._wunden_timer   = 0.0
         # Folgekarten-Auswahl: ('wahl', …)-Einträge erzeugen ein Auswahloverlay.
         self.pending_folge_choice = None  # {'keys': [...], 'ziel': str, 'card': card} oder None
         self._folge_choices = []   # gesammelte 'wahl'-Schritte pro Commit
@@ -352,6 +415,13 @@ class GameState:
                     debug_gross.insert(0, make_option_card(by_name['Blutmond']))
                 self.draw_pile = debug_gross + self.draw_pile
 
+            # DEBUG: "Der Bürgerkrieg dauert an" sofort oben auf den Startstapel –
+            # zum Testen des Bürgerkrieg-Umbaus ohne die Aufstand-Operation
+            # (Unruhen anstiften → Eskalation → Bürgerkrieg) erst durchzuspielen.
+            from config import DEBUG_BUERGERKRIEG
+            if DEBUG_BUERGERKRIEG:
+                self.draw_pile.insert(0, make_insert_card('buergerkrieg_dauert_an'))
+
     # Startanzahl Basis-Optionen (ohne Gottesoptionen und Gefahren)
     START_OPTION_COUNT = 28
 
@@ -361,10 +431,26 @@ class GameState:
     # (übrige Choices + Einzeloptionen) gezogen.
     START_COUNT = 20
 
-    # Sondermechanik-/Spezialkarten, die der Reserve (Weitere Optionen) mit
+    # Sondermechanik-/Spezialkarten, die der Reserve (Ferne Zukunft) mit
     # eigener Platzierung/Verdopplung vorbehalten bleiben und nie in den freien
     # Start-Zug geraten.
-    _START_POOL_EXCLUDE = {'Blutmond', 'Ein Ritual vorbereiten', 'Bewährtes Vorgehen'}
+    _START_POOL_SPECIAL = {'Blutmond', 'Ein Ritual vorbereiten', 'Bewährtes Vorgehen'}
+
+    @classmethod
+    def _start_pool_exclude(cls):
+        """Namen, die NIE frei in die Starthand gezogen werden dürfen.
+
+        Neben den Sondermechanik-Karten sind das seit jeher auch alle
+        GROSSE_OPTIONEN: sie sind allesamt ungepaarte Einzelkarten und landeten
+        deshalb ungefiltert im freien Zufallspool – im Schnitt waren 4–7 der 20
+        Startkarten Großoptionen (Spitzenwert 11). Die Starthand soll aus
+        Basisoptionen bestehen; die Großkarten holt man sich über die Ferne
+        Zukunft. Karten mit 'in_starthand' (Jobkarte) sind ausgenommen, deren
+        Flag ginge sonst ins Leere."""
+        from carddata import GROSSE_OPTIONEN
+        namen = set(cls._START_POOL_SPECIAL) | set(GROSSE_OPTIONEN)
+        return {d[0] for d in BASE_OPTION_DATA
+                if d[0] in namen and 'in_starthand' not in d[5]}
 
     def _init_deck(self, character=None):
         if config.TESTVERSION:
@@ -378,10 +464,11 @@ class GameState:
         pairs = choice_pairs(include_kontakt=True)               # alle 21 Paare
         choice_entries = [(make_choice_card(a, b), res) for a, b, res in pairs]
         paired = {n for a, b, _ in pairs for n in (a, b)}
+        exclude    = self._start_pool_exclude()
         individual = [make_option_card(d) for d in effective_base_option_data()
-                      if d[0] not in paired and d[0] not in self._START_POOL_EXCLUDE]
+                      if d[0] not in paired and d[0] not in exclude]
         special    = [make_option_card(d) for d in effective_base_option_data()
-                      if d[0] in self._START_POOL_EXCLUDE]
+                      if d[0] in exclude]
         god_cards   = [make_divine_option_card(res, 1) for res in GOD_OPTION_RESOURCES]
         all_choices = [c for c, _ in choice_entries]
 
@@ -397,15 +484,25 @@ class GameState:
             target = set(deck_prios) if deck_prios else {main_res}
             prio_choices = [c for c, res in choice_entries if res & target]
 
-        prio_ids = {id(c) for c in prio_choices}
-        pool = [c for c in (all_choices + individual) if id(c) not in prio_ids]
+        # Gesetzte Karten der Starthand: die Prio-Choices des Charakters PLUS
+        # alles mit 'in_starthand' (die Jobkarte). Beide dürfen nie in der
+        # Reserve landen und zählen gegen START_COUNT, damit die Deckgröße
+        # gleich bleibt.
+        prio_ids  = {id(c) for c in prio_choices}
+        forced    = [c for c in individual
+                     if getattr(c, 'in_starthand', False) and id(c) not in prio_ids]
+        fixed     = list(prio_choices) + forced
+        fixed_ids = {id(c) for c in fixed}
+        pool = [c for c in (all_choices + individual) if id(c) not in fixed_ids]
         random.shuffle(pool)
-        n_fill   = max(0, self.START_COUNT - len(prio_choices))
-        start    = list(prio_choices) + pool[:n_fill]
+        n_fill   = max(0, self.START_COUNT - len(fixed))
+        start    = fixed + pool[:n_fill]
         leftover = pool[n_fill:]
 
-        weitere = leftover + special
-        # Blutmond 3× zusätzlich in Weitere Optionen mischen (wie bisher; die
+        # Die Gottesoptionen treten nicht mehr zum Start an, sondern liegen in
+        # der Fernen Zukunft: man muss sie sich dort erst aussuchen.
+        weitere = leftover + special + god_cards
+        # Blutmond 3× zusätzlich in die Ferne Zukunft mischen (wie bisher; die
         # natürliche Kopie steckt bereits in `special`).
         for data in BASE_OPTION_DATA:
             if data[0] == 'Blutmond':
@@ -414,7 +511,7 @@ class GameState:
                 break
         random.shuffle(weitere)
         self.weitere_optionen_pile = weitere
-        self.draw_pile = start + god_cards
+        self.draw_pile = list(start)
         random.shuffle(self.draw_pile)
 
     def _init_deck_testversion(self, character=None):
@@ -457,6 +554,12 @@ class GameState:
             rest_choices = [c for c, res in choice_entries if not (res & target)]
             rest_indiv   = other_indiv + kontakt_sinks
 
+        # 'in_starthand' (Jobkarte) gilt auch hier: aus der Reserve heraus und
+        # fest in die Starthand.
+        forced     = [c for c in rest_indiv if getattr(c, 'in_starthand', False)]
+        rest_indiv = [c for c in rest_indiv if not getattr(c, 'in_starthand', False)]
+        start      = list(start) + forced
+
         weitere = rest_choices + rest_indiv + god_cards
         for data in BASE_OPTION_DATA:            # Blutmond 3× zusätzlich (wie normal)
             if data[0] == 'Blutmond':
@@ -469,14 +572,11 @@ class GameState:
         random.shuffle(self.draw_pile)
 
     def _init_tutorial_deck(self):
-        """Baut ein festes Tutorial-Deck: starke Optionen + eine Operation + Schließer.
+        """Baut ein festes Tutorial-Deck: Wahlkarten + eine Operation + Schließer.
 
         Keine Gottesoptionen, keine Gefahren, keine Wissensvoraussetzungen.
         Alle Hide-Flags werden gesetzt, sodass der Renderer nur Kern-UI zeigt.
         """
-        from cards import Card
-        from config import CT_OPTION
-
         # Startressourcen
         self.resources['geld']    = 5
         self.resources['vorrat']  = 4
@@ -496,32 +596,36 @@ class GameState:
         # Gefahren-Upgrade-System komplett deaktiviert
         self.tutorial_no_danger = True
 
+        # Das Rundenende-Interface der Fernen Zukunft bleibt zunächst aus (es
+        # unterbräche jeden Reshuffle) und wird für seine eigene Demo einmal
+        # freigeschaltet. Der Kultisten-Blick kostet im Tutorial GENAU so viel
+        # wie im Spiel – ein Sonderpreis verwirrt mehr, als er erspart; das
+        # Tutorial legt stattdessen genug Kultisten bereit.
+        self.tutorial_no_ferne_wahl  = True
+
         # Render-Gates
         self.tutorial_hide_storage    = True
         self.tutorial_hide_weitere    = True
         self.tutorial_hide_archiv = True
         self.tutorial_hide_abreise    = True
 
-        def _topt(name, inputs, outputs):
-            return Card(CT_OPTION, name, inputs, outputs, uses=1)
-
-        options = [
-            _topt('Günstige Lieferung',  [('geld',    1, False)], [('vorrat',  2, False)]),
-            _topt('Anwerbung',           [('geld',    1, False)], [('kultist', 2, False)]),
-            _topt('Kultpredigt',         [('vorrat',  2, False)], [('kultist', 3, False)]),
-            _topt('Ritualvorbereitungen',[('geld',    2, False)], [('kultist', 2, False), ('wissen', 2, False)]),
-            _topt('Verborgene Gabe',     [('vorrat',  2, False)], [('reliquie',1, False)]),
-            _topt('Kultopfer',           [('kultist', 2, False)], [('reliquie',1, False)]),
-            _topt('Reichliches Kultopfer',[('kultist', 3, False)], [('reliquie',2, False)]),
-            _topt('Fundus auffüllen',    [('geld',    1, False)], [('vorrat',  1, False), ('kultist', 1, False)]),
-        ]
+        # Das Startdeck besteht aus WAHLKARTEN, nicht aus Einzeloptionen – so
+        # kommen Optionen auch im echten Spiel herein. Das erste Paar ist die
+        # Demokarte des Wahlkarten-Schritts und liegt hier deshalb nicht mit
+        # im Stapel (tutorial._demo_choice legt es einzeln oben auf).
+        from cards import make_tutorial_choice
+        from carddata import TUTORIAL_CHOICE_PAIRS
+        choices = [make_tutorial_choice(i)
+                   for i in range(1, len(TUTORIAL_CHOICE_PAIRS))]
 
         # Tutorial-Operation (aus INSERT_CARD_DATA)
         op_card = make_insert_card('tut_operation_start')
 
-        random.shuffle(options)
-        # Op-Karte deterministisch an Position 5 (Index 4) – schön mittig im Stapel.
-        self.draw_pile = options[:4] + [op_card] + options[4:] + [make_schließer_card()]
+        random.shuffle(choices)
+        # Op-Karte deterministisch in die Mitte des Stapels.
+        mitte = len(choices) // 2
+        self.draw_pile = (choices[:mitte] + [op_card] + choices[mitte:]
+                          + [make_schließer_card()])
 
     def rebuild_for_tutorial_teil2(self):
         """Setzt das Tutorial-Spielfeld für Teil 2 zurück: neues Deck, alle Slots leer.
@@ -543,16 +647,22 @@ class GameState:
         self.selection            = []
         self.kombi_flash_cards    = set()
         self.kombi_flash_t        = 0.0
-        self.runde1_info_sprite   = None
+        self.schutz_info_sprite   = None
         self.shuffle_state        = 'idle'
         self.shuffle_t            = 0.0
         self._shuffle_bucket      = []
         self.pending_dual         = None
         self._dual_queue          = []
+        self._resolve_queue       = []
+        self._resolve_finish      = None
+        self._wunden_queue        = []
         self._folge_choices       = []
         self.pending_folge_choice = None
+        self.pile_browse          = None
         self.weitere_viewing      = None
         self.archiv_viewing   = None
+        self.ferne_wahl           = None
+        self._ferne_picks         = None
         self.weitere_optionen_pile    = []
         self.archiv_pile = []
 
@@ -581,7 +691,10 @@ class GameState:
             _o('Anwerbung',       [('geld', 1, False)], [('kultist', 2, False)]),
             _o('Geheimes Wissen', [('geld', 1, False)], [('wissen',  2, False)]),
             _o('Verborgene Gabe', [('vorrat', 1, False)], [('reliquie', 1, False)]),
-            _o('Ritualfond',      [('geld', 2, False)], [('reliquie', 1, False)]),
+            # Regulärer Reliquienkurs (5 Geld = 1 Reliquie). Die übrigen Karten
+            # dieses Decks bleiben bewusst zu billig: Teil 1 soll seine zwei
+            # Reliquien in wenigen Zügen erreichen, hier hängt kein Ziel dran.
+            _o('Ritualfond',      [('geld', 5, False)], [('reliquie', 1, False)]),
         ]
         import random as _random
         _random.shuffle(options)
@@ -591,10 +704,9 @@ class GameState:
         """Wendet Startressourcen, Startgefahren und Startkarten eines Charakters an."""
         if char.get('id') == 'agent':
             self.push_off_to_discard_rounds = 2
-
-        # Einfache Kampagne (Beltane): Startschutz flach um 1 Runde höher.
-        import difficulty
-        self.push_off_to_discard_rounds += difficulty.start_protection_bonus()
+        # Nur wer wirklich Schutz mitbringt, bekommt die Infokarte aufs Archiv.
+        if self.push_off_to_discard_rounds > 0:
+            self.schutz_info_sprite = InfoCardSprite(ARCHIV_X, ARCHIV_Y)
 
         # TESTVERSION: Startressourcen halbieren (aufgerundet, z.B. 5→3, 13→7)
         def _maybe_halve(v):
@@ -646,11 +758,28 @@ class GameState:
             elif kind == 'raecher_eternal':
                 card = make_raecher_eternal_card(1)
                 ziel = entry[1] if len(entry) > 1 else 'nachzieh'
-                if ziel == 'ablage':
+                if ziel == 'fixplatz':
+                    # Er beginnt sichtbar auf seinem Fixplatz (Slot 1) – die
+                    # Uhr läuft ab dem ersten Zug, nicht erst, wenn er zufällig
+                    # gezogen wird.
+                    fx = getattr(card, 'fixplatz_slot', 1) - 1
+                    self.slots[fx] = CardSprite(card, SLOT_X[fx], SLOT_Y[fx],
+                                                face_down=False)
+                elif ziel == 'ablage':
                     self.discard_pile.append(card)
                 else:
                     idx = random.randint(0, len(self.draw_pile))
                     self.draw_pile.insert(idx, card)
+
+        # Gefallener Engel: die Abreise läuft von der ersten Sekunde an – das
+        # ist sein ganzes Spiel. Bewusst OHNE can_start_abreise(): er hat zu
+        # Beginn weder Geld noch Vorrat, der Packer hängt also erst einmal fest
+        # und wird gelb. Genau das erzählt die Karte „Euch geb' ich nimmer her".
+        if char.get('id') == 'gefallener_engel':
+            self.abreise_mode  = 'packing'
+            self.abreise_step  = 0
+            self.abreise_score = 0
+            self.abreise_fail  = None
 
     def _sort_liegt_unten(self):
         schließer  = [c for c in self.draw_pile if getattr(c, 'schließer', False)]
@@ -733,11 +862,25 @@ class GameState:
             sp.card = gegenkarte
         self.pending_card_target = None
 
+    @staticmethod
+    def _erleuchtung_discard_erlaubt(card):
+        """Schließer sind als Erleuchtung+-Ziel gesperrt. Sie erreichen die Ablage
+        sonst ohne `schließer_trigger_reshuffle`, landen also über
+        _arrive_normal_landing statt über _fire_schließer_discard: ihre
+        Folgekarten (Entferne/WirdZu) blieben aus und der Zyklus fröre ein. Beim
+        Eremiten wäre das fatal – ein abgelegtes Morgengrauen hält
+        `morgengrauen_phase()` dauerhaft wahr, während _play_zeit_feint_anim die
+        Karte weder im Slot noch im Nachziehstapel findet: Enter tut dann gar
+        nichts mehr."""
+        return not getattr(card, 'schließer', False)
+
     def _erleuchtung_discard_target(self, target_sp, clear_target_slot):
         """Erleuchtung+: legt die Zielkarte (target_sp) UND die Erleuchtungskarte
         (im Hauptslot `pending_erleuchtung_discard`) auf die Ablage und zieht nach.
         `clear_target_slot()` leert den Slot der Zielkarte – Haupt- ODER
         Speicherslot, damit auch gespeicherte Karten abgelegt werden können."""
+        if not self._erleuchtung_discard_erlaubt(target_sp.card):
+            return                      # Klick verpufft, Auswahlmodus bleibt offen
         target_sp.move_to(DISC_X, DISC_Y, duration=ANIM_TO_DISC)
         target_sp.discard_on_arrive = target_sp.card.card_type in (CT_OPTION, CT_DANGER)
         self.flying_cards.append(target_sp)
@@ -883,7 +1026,16 @@ class GameState:
     def _awaiting_player_input(self):
         """True, wenn das Spiel gerade auf eine Spielerentscheidung wartet. Die
         Auto-Push-Sequenz pausiert dann UND gibt die Eingaben frei – sonst
-        könnte eine Folgekarten-Wahl mitten in der Sequenz das Spiel verklemmen."""
+        könnte eine Folgekarten-Wahl mitten in der Sequenz das Spiel verklemmen.
+
+        Dazu zählen ausdrücklich auch die reinen QUITTIER-Overlays (Gefahren-
+        Eskalation, Kultistenflucht, Abreise-Warnung). Die standen früher nicht
+        in dieser Liste: löste ein Auto-Commit ein Gefahrenupgrade aus, blieb das
+        Overlay stehen, während die Kette im Hintergrund weiterlief – und weil
+        auto_push_active() die Eingaben gesperrt hielt, ließ es sich nicht einmal
+        wegklicken. Jetzt hält die Kette an, bis quittiert ist. Nur das Overlay
+        selbst bleibt bedienbar: die Hauptschleife behandelt diese Modale ganz
+        vorn und verschluckt (`continue`) jeden anderen Klick."""
         return (self.pending_dual is not None
                 or self.pending_folge_choice is not None
                 or self.pending_card_target is not None
@@ -891,7 +1043,12 @@ class GameState:
                 or self.pending_erleuchtung_discard is not None
                 or self.weitere_viewing is not None
                 or self.archiv_viewing is not None
-                or self.abreise_confirm is not None)
+                or self.pile_browse is not None
+                or self.ferne_wahl is not None
+                or self.abreise_confirm is not None
+                or self.danger_announcement is not None
+                or self.kultist_announcement is not None
+                or bool(getattr(self, 'abreise_warning_popup', None)))
 
     def auto_push_active(self):
         """True, solange die Sequenz läuft UND keine Spielereingabe erwartet wird
@@ -899,20 +1056,33 @@ class GameState:
         return self.auto_push_remaining > 0 and not self._awaiting_player_input()
 
     def start_auto_push(self, n):
-        """Startet N zusätzliche Zugbestätigungen im Abstand AUTO_PUSH_INTERVAL.
+        """Fordert N zusätzliche Zugbestätigungen an (Abstand AUTO_PUSH_INTERVAL).
 
-        KASKADENBREMSE: Läuft bereits eine Sequenz, wird NICHT verlängert. Ohne
-        das könnte sich das Spiel aufhängen – ein Schwächeanfall feuert beim
-        Rausschieben, seine Pushes schieben weitere Anfälle raus, die wieder
-        feuern. So terminiert jede Sequenz garantiert; die übrigen Anfälle
-        kommen im nächsten regulären Zug zum Zug."""
+        ALLGEMEINE REGEL: offene Züge und neu hinzukommende ADDIEREN sich, egal
+        woher sie stammen. Das gilt für jede Quelle gleichermaßen – eine benutzte
+        Zug-Karte (Sperrarchiv, Schwäche-/Verletzungsgefahr) genauso wie ein
+        Schwächeanfall, der während einer laufenden Sequenz herausgeschoben wird.
+        Zuweisen statt addieren wäre falsch: es würde die Restzüge verkürzen,
+        statt sie zu verlängern.
+
+        Takt und Event-Queue-Flush werden nur beim START einer Sequenz gesetzt.
+        Nachschläge dürfen den laufenden 0,8-s-Takt nicht neu anwerfen und nicht
+        mittendrin die Eingabe-Queue leeren.
+
+        AUTO_PUSH_MAX ist eine reine Aufhäng-Sicherung, keine Design-Grenze:
+        schiebt ein Push im Mittel k/N Anfälle heraus (k Anfälle bei N
+        Deckkarten), liegt der Wachstumsfaktor bei 2k/N und die Kaskade läuft
+        sich normalerweise von selbst tot. Erst bei sehr kleinem, fast nur aus
+        Anfällen bestehendem Deck kippt sie – dafür der Deckel."""
         if n <= 0:
             return
-        if self.auto_push_remaining > 0:
-            return
-        self.auto_push_remaining = n
-        self.auto_push_timer     = self.AUTO_PUSH_INTERVAL
-        self.auto_push_flush     = True   # Hauptschleife leert die Event-Queue
+        if self.auto_push_remaining <= 0:
+            # Neue Sequenz: Takt setzen und die Hauptschleife die Event-Queue
+            # leeren lassen. Bei einer laufenden Sequenz beides NICHT anfassen.
+            self.auto_push_timer = self.AUTO_PUSH_INTERVAL
+            self.auto_push_flush = True
+        self.auto_push_remaining = min(self.AUTO_PUSH_MAX,
+                                       self.auto_push_remaining + n)
 
     def _tick_auto_push(self, dt):
         if self.auto_push_remaining <= 0:
@@ -925,14 +1095,70 @@ class GameState:
         if self.auto_push_timer > 0.0:
             return
         self.auto_push_timer = self.AUTO_PUSH_INTERVAL
-        if self.commit_turn():
+        if self.commit_turn(auto=True):
             self.auto_push_remaining -= 1
             self.do_pack_step()
         # commit_turn == False → blockiert (z.B. Schützer-Flug); nächster
         # Intervall-Tick versucht es erneut, remaining bleibt stehen.
 
+    # ── Auto-Commit einer Zug-Karte (mit Doppelklick-Karenz) ─────────────────
+
+    def _schedule_auto_commit(self, kind, idx):
+        """Merkt den Auto-Commit einer eben angeklickten „X Züge"-Karte vor.
+        `kind`/`idx` = Herkunft der Karte ('slot' 0–11 bzw. 'storage' 0–1);
+        nur Klicks auf genau diese Karte dürfen während der Karenz noch durch,
+        damit der Doppelklick zum Speichern eine Chance hat."""
+        self._auto_commit_pending = {'kind': kind, 'idx': idx}
+        self._auto_commit_timer   = self.AUTO_COMMIT_DELAY
+
+    def cancel_auto_commit(self):
+        """Nimmt einen vorgemerkten Auto-Commit zurück – der Doppelklick hat ihn
+        abgefangen (Karte wandert in den bzw. aus dem Speicher)."""
+        self._auto_commit_pending = None
+        self._auto_commit_timer   = 0.0
+
+    def auto_commit_blocked(self):
+        """True, solange ein Auto-Commit auf seine Karenz wartet: EINFACHklicks
+        auf Karten sind dann tot.
+
+        Bewusst pauschal, nicht nur für andere Karten. Zum einen ließe sich sonst
+        in den 0,35 s eine zweite Karte dazuwählen, die dann unbeabsichtigt mit
+        bestätigt würde. Zum anderen ist die Karenz um 50 ms LÄNGER als das
+        Doppelklick-Fenster – ein Klick in dieser Lücke käme als Einfachklick auf
+        die schon gewählte Karte an, nähme sie wieder aus der Auswahl, und der
+        Timer bestätigte gleich darauf einen leeren Zug. Die einzige Eingabe, die
+        während der Karenz zählen soll, ist der Doppelklick, und der läuft an
+        click_slot/click_storage_slot vorbei über double_click_*."""
+        return self._auto_commit_pending is not None
+
+    def _tick_auto_commit(self, dt):
+        if self._auto_commit_pending is None:
+            return
+        if self._awaiting_player_input():
+            return                      # wartet auf den Spieler – Uhr steht
+        self._auto_commit_timer -= dt
+        if self._auto_commit_timer > 0.0:
+            return
+        self._auto_commit_timer = 0.0
+        # commit_turn räumt die Vormerkung selbst ab, sobald der Zug wirklich
+        # durchgeht. Blockiert er (z.B. Schützer-Flug), bleibt sie stehen und
+        # der nächste Frame versucht es erneut – wie bei _tick_auto_push.
+        self.commit_turn()
+
     def tick(self, dt):
+        if self.death_anim is not None:
+            # Ab dem Spielende steht das Brett still – nur noch die
+            # Todesanimation läuft, alles andere ist eingefroren.
+            self.death_anim.tick(dt)
+            return
         self._tick_flip(dt)
+        self._tick_flip_cooldown(dt)
+        # Vor den Auto-Takten: solange ein Commit noch Karten abarbeitet oder
+        # eine Wunde auf ihren Einflug wartet, meldet is_animating() „busy" und
+        # die beiden Auto-Takte halten von selbst an.
+        self._tick_resolve(dt)
+        self._tick_wunden_queue(dt)
+        self._tick_auto_commit(dt)
         self._tick_auto_push(dt)
         if self.waechter_heartbeat_t > 0.0:
             self.waechter_heartbeat_t = max(0.0, self.waechter_heartbeat_t - dt)
@@ -941,6 +1167,7 @@ class GameState:
             if self.kombi_flash_t == 0.0:
                 self.kombi_flash_cards = set()
         self._refresh_dynamic_cards()
+        self._tick_raserei_live()
         for i, sp in enumerate(self.slots):
             if sp:
                 sp.tick(dt)
@@ -948,6 +1175,8 @@ class GameState:
         for sp in self.storage_slots:
             if sp:
                 sp.tick(dt)
+
+        self._tick_raecher_lunge()
 
         next_fa = []
         for fa in self.flying_resources:
@@ -976,7 +1205,9 @@ class GameState:
                     sp.schützer_phase = None
                     sp.card.uses = max(0, sp.card.uses - getattr(sp, 'schützer_uses_loss', 0))
                     if getattr(sp, 'schützer_downgrade_res', None):
-                        self._downgrade_danger(sp.schützer_downgrade_res, announce=True)
+                        # Zielte auf die alte S/V-Kaskade. Über _begleiter_delta
+                        # entfernt es jetzt ein Hindernis statt eine Stufe.
+                        self._begleiter_delta(sp.schützer_downgrade_res, -1)
                     if sp.card.uses > 0:
                         # Noch Leben übrig → zurück an den Ursprungsplatz fliegen.
                         _, _, ox, oy = sp.schützer_origin
@@ -990,6 +1221,8 @@ class GameState:
                         self._schützer_busy_count = max(0, self._schützer_busy_count - 1)
                         if getattr(sp.card, 'insert_key', None) == 'raecher_in_ketten':
                             self._on_geketteter_raecher_removed()
+                        if self._ist_mond_schützer(sp.card):
+                            self._on_mond_schützer_zerstört()
                     continue
                 if getattr(sp, 'schützer_phase', None) == 'back':
                     # Rückflug beendet → an den Ursprungsplatz einrasten.
@@ -1005,7 +1238,10 @@ class GameState:
                         self.storage_slots[idx] = sp
                         placed = True
                     if not placed:
-                        # Ursprungsplatz belegt → Schützer landet auf der Ablage.
+                        # Ursprungsplatz belegt → Schützer landet auf der Ablage
+                        # und verliert dabei seine Verankerung (sonst würde er
+                        # sich beim nächsten Ziehen an einen fremden Slot nageln).
+                        self._entanker_schützer(sp.card)
                         self.discard_pile.append(sp.card)
                     self._schützer_busy_count = max(0, self._schützer_busy_count - 1)
                     continue
@@ -1086,10 +1322,10 @@ class GameState:
             else:
                 still_flying.append(sp)
         self.flying_cards = still_flying
-        if self.runde1_info_sprite is not None:
-            self.runde1_info_sprite.tick(dt)
-            if self.runde1_info_sprite.destroy_done():
-                self.runde1_info_sprite = None
+        if self.schutz_info_sprite is not None:
+            self.schutz_info_sprite.tick(dt)
+            if self.schutz_info_sprite.destroy_done():
+                self.schutz_info_sprite = None
 
         # Speicherslots haben keine laufende Geld-Bedingung mehr: einmal aktiviert
         # bleibt eine gelegte Karte liegen, egal wie das Geld schwankt. Sie wird nur
@@ -1138,6 +1374,7 @@ class GameState:
                 and self.pending_folge_choice is None
                 and self.danger_announcement is None
                 and self.pending_erleuchtung_discard is None
+                and self.ferne_wahl is None
                 and self.pending_card_target is None):
             self._pending_manual_reshuffle = False
             self.reshuffle_with_consumption()
@@ -1221,6 +1458,34 @@ class GameState:
         sp.start_destroy()
         still_flying.append(sp)
 
+    # ── Todesanimation ────────────────────────────────────────────────────────
+
+    def _start_death_anim(self, card, from_discard=True):
+        """Startet die Niederlagen-Animation mit `card` als Schuldigem.
+
+        Losgelegt wird immer am Ablagestapel: dort wächst die Karte auf und
+        fliegt von dort in die Bildmitte.
+
+        `from_discard=True` heißt zusätzlich, dass sie in genau diesem Moment
+        auch WIRKLICH oben auf der Ablage liegt und im eingefrorenen Brett
+        weggelassen werden muss – sonst stünde sie doppelt da. Das ist der
+        Regelfall: eine tödliche Gefahr wird immer erst abgelegt und beendet
+        dann das Spiel. Die dreizehnte Wunde ist die Ausnahme, sie erreicht die
+        Ablage nie (sie kann ja gar nicht mehr gezogen werden) – sie erscheint
+        auf dem Stapel und hebt beim Losfliegen wieder von ihm ab."""
+        if self.death_anim is not None:
+            return
+        self.death_anim = DeathAnimation(card, (DISC_X, DISC_Y),
+                                         hides_discard_top=from_discard)
+        # Offene Zwangszüge verfallen. Ab jetzt tickt nur noch die Animation –
+        # eine stehengebliebene push(N)-Sequenz käme nie zum Ende und hielte
+        # die Eingabesperre der Hauptschleife für immer geschlossen.
+        self.auto_push_remaining = 0
+        self.cancel_auto_commit()
+        # Gepufferte Tasten/Klicks verwerfen, sonst quittiert ein noch
+        # nachhallender Leertasten-Anschlag die Animation sofort wieder.
+        self.auto_push_flush = True
+
     def _arrive_pushed_danger(self, sp, still_flying):
         """UNGENUTZT geschobene Gefahr (danger_pushed) erreicht die Ablage:
         tödlich → Tod/Schutz/Mond-Downgrade; sonst Sondereffekt je Gefahrtyp
@@ -1229,27 +1494,21 @@ class GameState:
         if getattr(sp.card, 'tödlich', False):
             is_mond = getattr(sp.card, 'mond_danger', False)
             if is_mond:
-                # Mond-Gefahr: Schwäche+Verletzung downgraden (auch Lv.5), dann Tod.
-                lv = getattr(sp.card, 'danger_level', 1)
-                for _ in range(lv):
-                    self._downgrade_danger('schwäche', announce=True)
-                for _ in range(lv):
-                    self._downgrade_danger('verletzung', announce=True)
+                # Mond-Gefahr auf Lv.5: Tod. Kein Schützer-Abfang – der Mond
+                # ist der einzige tödliche Ausgang, gegen den kein Wächter hilft.
                 self.game_over             = True
                 self.game_over_danger      = sp.card.danger_for
                 self.game_over_card_name   = sp.card.name
                 self.game_over_card_level  = getattr(sp.card, 'danger_level', 1)
                 self.discard_pile.append(sp.card)
                 self.game_over_card_count  = self.danger_count(sp.card.danger_for)
-            elif self._macht_unverwundbar_active():
-                self.discard_pile.append(sp.card)
+                self._start_death_anim(sp.card)
             else:
                 # Schützer-Abfang: der dichteste Wächter fliegt zur Ablage und
-                # verhindert die Niederlage. Bei tödlicher S/V-Gefahr wird zudem
-                # die Kaskade einmal herabgestuft.
-                is_sv = sp.card.danger_for in ('schwäche', 'verletzung')
-                if self._try_launch_schützer(
-                        sp.card, downgrade_res=(sp.card.danger_for if is_sv else None)):
+                # verhindert die Niederlage. Der frühere S/V-Sonderfall ist
+                # entfallen – Schwäche und Verletzung sind keine (und schon gar
+                # keine tödlichen) Gefahren mehr.
+                if self._try_launch_schützer(sp.card):
                     return
                 self.game_over             = True
                 self.game_over_danger      = sp.card.danger_for
@@ -1257,30 +1516,45 @@ class GameState:
                 self.game_over_card_level  = getattr(sp.card, 'danger_level', 1)
                 self.discard_pile.append(sp.card)
                 self.game_over_card_count  = self.danger_count(sp.card.danger_for)
+                self._start_death_anim(sp.card)
+        elif getattr(sp.card, 'schwarze_wunden', 0):
+            # Unerbittlicher Rächer ungenutzt auf der Ablage: er tötet nicht
+            # selbst, er zeichnet. Drei Schwarze Wunden, drei Slots, die nie
+            # wieder frei werden – und drei Karten weniger im Wundendeck.
+            self.discard_pile.append(sp.card)
+            self._spawn_schwarze_wunden(sp.card.schwarze_wunden)
         elif getattr(sp.card, 'beschlagnahmung_dynamic', False):
             # Beschlagnahmung ungenutzt → ALLE ∞-Karten des Zieltyps entfernen.
             res_target, _ = self._beschlagnahmung_target()
             self.discard_pile.append(sp.card)
             self._confiscate_all_infinite(res_target)
         elif getattr(sp.card, 'erblindung', False):
-            self.slot_wissen_thresholds = [20, 18, 16, 14, 12, 10, 8, 6, 4, 2, 0, 0]
-            self.trigger_unlock_flips()
+            # Die Nacht bricht herein: die Karte bringt ihre Schwellenleiter
+            # selbst mit (carddata), hier steht keine Zahl mehr.
+            leiter = getattr(sp.card, 'slot_schwellen', None)
+            if leiter:
+                self.slot_wissen_thresholds = list(leiter)
+                self.trigger_unlock_flips()
             if getattr(sp.card, 'vertreibt_erleuchtung', False):
                 self.vertreibt_erleuchtung_active = True
-            sp.start_destroy()
-            still_flying.append(sp)
+                self._entferne_seher()
+            # ungenutzt_folgekarten mit wird_zu: die Karte wird beim Herausschieben
+            # ERSETZT statt zerstört (Dämmerung → Mein Pulver) und läuft dann als
+            # ihre neue Identität ganz normal auf die Ablage.
+            if self._apply_ungenutzt_folgekarten(sp.card):
+                sp.discard_on_arrive = True
+                self._arrive_normal_landing(sp, still_flying)
+            else:
+                sp.start_destroy()
+                still_flying.append(sp)
         elif getattr(sp.card, 'unsägliches_verlangen', False):
-            # Raserei ungenutzt → Verletzung-Upgrade, dann Karte zerstören.
-            self._upgrade_danger('verletzung', announce=True)
+            # Raserei ungenutzt → eine Wunde, dann Karte zerstören.
+            self._begleiter_delta('verletzung', 1)
             sp.start_destroy()
             still_flying.append(sp)
         elif getattr(sp.card, 'mond_danger', False):
-            # Mond ungenutzt: Schwäche+Verletzung downgraden, dann Mond upgraden.
-            lv = getattr(sp.card, 'danger_level', 1)
-            for _ in range(lv):
-                self._downgrade_danger('schwäche', announce=True)
-            for _ in range(lv):
-                self._downgrade_danger('verletzung', announce=True)
+            # Mond ungenutzt: nur noch das Mond-Upgrade. Die frühere
+            # Schwäche-/Verletzungs-Senkung ist entfallen.
             self.discard_pile.append(sp.card)
             self._upgrade_danger('mond', announce=True)
         elif getattr(sp.card, 'statisch', False):
@@ -1298,16 +1572,30 @@ class GameState:
                 'res': 'verdacht', 't': 0.0, 'dur': 0.45,
             })
             if sp.card.danger_for == 'querulant':
-                for _ in range(lvl):
-                    self._upgrade_danger('verletzung', announce=True)
-        elif sp.card.danger_for in ('schwäche', 'verletzung'):
-            # Nicht-tödliche Schwäche/Verletzungs-Kaskadengefahr erreicht die
-            # Ablage: der dichteste Wächter fängt sie ab (statt des regulären
-            # Upgrades). Ohne Wächter läuft das normale Upgrade.
-            if self._try_launch_schützer(sp.card, downgrade_res=sp.card.danger_for):
-                return
+                # Über _begleiter_delta, NICHT über _upgrade_danger: sonst würde
+                # hier wieder eine Gefahrkarte „Eine Verletzung" entstehen, die
+                # es seit dem Kaskaden-Ausbau gar nicht mehr geben darf. Der
+                # Querulant erzeugt jetzt Wunden – und der Wächter kann sie
+                # abfangen.
+                self._begleiter_delta('verletzung', lvl)
+        elif sp.card.danger_for == 'buergerkrieg':
+            # Übeltäter ungenutzt geschoben: Karte landet auf der Ablage
+            # (kehrt übers Mischen zurück, solange sie nicht bezahlt wird),
+            # dazu ihr individueller Pushoff-Effekt – flaggengesteuert, dieselbe
+            # Quelle wie die Effektzeile (cards.derive_effekte). Schläger nutzt
+            # dafür das generische ungenutzt_danger_mods (Gefahr('verletzung',3)
+            # → _begleiter_delta via _apply_danger_mod_list); für die anderen
+            # drei gibt es keinen passenden Gefahr-Verb (Ressourcenbestand
+            # direkt betroffen, keine Gefahrstufe).
             self.discard_pile.append(sp.card)
-            self._upgrade_danger(sp.card.danger_for, announce=True)
+            self._apply_danger_mod_list(getattr(sp.card, 'ungenutzt_danger_mods', []))
+            if getattr(sp.card, 'dieb_verlust', False):
+                for res in ('geld', 'vorrat', 'reliquie'):
+                    self.resources[res] = max(0, self.resources.get(res, 0) - 3)
+            if getattr(sp.card, 'schwarzassasin_wunde', False):
+                self._spawn_schwarze_wunden(1)
+            if getattr(sp.card, 'blender_reset', False):
+                self.resources['wissen'] = 0
         else:
             self.discard_pile.append(sp.card)
             self._upgrade_danger(sp.card.danger_for, announce=True)
@@ -1353,7 +1641,7 @@ class GameState:
         if getattr(sp.card, 'ritual', False) and not was_used and not getattr(sp.card, 'ritual_auftakt', False):
             if sp.card in self.discard_pile:
                 self.discard_pile.remove(sp.card)
-            raecher = make_raecher_card(1)
+            raecher = make_raecher_card()
             self.discard_pile.append(raecher)
             ritual_gruppe = getattr(sp.card, 'ritual_gruppe', None)
             if ritual_gruppe:
@@ -1366,6 +1654,24 @@ class GameState:
         if (not was_used and sp.card.card_type == CT_OPTION
                 and getattr(sp.card, 'ungenutzt_danger_mods', None)):
             self._apply_danger_mod_list(sp.card.ungenutzt_danger_mods)
+        # Bürgerkrieg dauert an, ungenutzt geschoben (Bailout nicht bezahlt):
+        # Verdacht→Lv.0 lief bereits über ungenutzt_danger_mods oben, die
+        # Beschlagnahmung-Entfernung steht datengetrieben in
+        # ungenutzt_folgekarten (EntferneEins) – nur der 5×-Zufallsmix hat
+        # keinen Folgekarten-Verb und bleibt bespoke.
+        if not was_used and sp.card.card_type == CT_OPTION:
+            for entry in getattr(sp.card, 'ungenutzt_folgekarten', []):
+                self._dispatch_folgekarte_entry(entry, source_card=sp.card)
+        if not was_used and getattr(sp.card, 'buergerkrieg_ende', False):
+            # Die Zahl wächst mit jedem ungenutzten Push-off um 1. Die Karte
+            # trägt ihren Zähler selbst (sie bleibt im Umlauf, es ist immer
+            # dasselbe Objekt); refresh_ausgaenge schreibt den neuen Wert in
+            # die Effektzeile, damit die Karte beim nächsten Auftritt die
+            # richtige Zahl zeigt.
+            n = getattr(sp.card, 'buergerkrieg_n', BUERGERKRIEG_START)
+            self._mische_buergerkrieg_pool_ein(n)
+            sp.card.buergerkrieg_n = n + 1
+            sp.card.refresh_ausgaenge()
         # Abgewendete (genutzte) schwindende Asyl-Gefahr: Level −1.
         if (was_used and sp.card.card_type == CT_DANGER
                 and getattr(sp.card, 'schwindend', False)):
@@ -1392,9 +1698,11 @@ class GameState:
                 'res': res, 't': 0.0, 'dur': 0.45,
             })
 
-    def is_animating(self):
-        """Input-Gate: blockiert bei Bewegung/Zerstörung/Mischen, aber NICHT
-        bei reinen Flip-Animationen (z.B. Erleuchtungs-Kaskade)."""
+    def _board_busy(self):
+        """True, solange auf dem Brett noch etwas fliegt, zerspringt oder
+        gemischt wird. EINZIGE Quelle für „der Push ist noch nicht durch" –
+        die nachgelagerten Wunden warten genau darauf (s. _tick_wunden_queue)
+        und dürfen deshalb NICHT selbst mitzählen."""
         for sp in self.slots:
             if sp and sp.is_blocking():
                 return True
@@ -1409,15 +1717,45 @@ class GameState:
             return True
         return False
 
+    def is_animating(self):
+        """Input-Gate: blockiert bei Bewegung/Zerstörung/Mischen, aber NICHT
+        bei reinen Flip-Animationen (z.B. Erleuchtungs-Kaskade)."""
+        # Ein Mehrkarten-Zug wird getaktet aufgelöst, und Wunden fliegen erst
+        # nach dem Push ein: solange davon etwas offen ist, ist der Zug noch
+        # nicht fertig und darf nicht angefasst werden.
+        if self.resolve_active() or self._wunden_queue:
+            return True
+        return self._board_busy()
+
     def is_shuffling(self):
         return self.shuffle_state != 'idle'
 
+    def death_input_locked(self):
+        """True, solange die Todesanimation die Eingaben verschluckt (die ersten
+        6 Sekunden, bis der Niederlagentext voll eingeblendet ist)."""
+        return self.death_anim is not None and self.death_anim.input_locked()
+
     # ── Slot-Hilfsmethoden ────────────────────────────────────────────────────
+
+    def _effective_slot_threshold(self, idx):
+        """slot_wissen_thresholds[idx], live +10 wenn ein sichtbarer Blender
+        (Flag schattenspender) an einer SPÄTEREN Slot-Position sitzt (höherer
+        Index = weiter auf dem Förderband gewandert). Er wirft seinen Schatten
+        auf alles, was noch hinter ihm liegt (niedrigerer Index, frischer
+        gezogen, hat ihn auf dem Band noch nicht erreicht). Einzige Quelle für
+        den Schattenspender-Aufschlag – EINZIGE Stelle, die slot_wissen_
+        thresholds direkt indiziert, ist diese Methode selbst."""
+        base = self.slot_wissen_thresholds[idx]
+        for i, sp in enumerate(self.slots):
+            if (i > idx and sp is not None and not sp.face_down
+                    and getattr(sp.card, 'schattenspender', False)):
+                return base + 10
+        return base
 
     def slot_unlocked(self, idx, wissen=None):
         if wissen is None:
             wissen = self.resources['wissen']
-        return wissen >= self.slot_wissen_thresholds[idx]
+        return wissen >= self._effective_slot_threshold(idx)
 
     def trigger_slot_flips(self):
         """Dreht Karten auf (Wissen genug) oder zu (Wissen verloren) — bidirektional.
@@ -1427,7 +1765,7 @@ class GameState:
         delay       = 0.0
         for i, sp in enumerate(self.slots):
             if sp and not sp.flipping and not getattr(sp.card, 'immer_sichtbar', False):
-                threshold = 0 if erleuchtung else self.slot_wissen_thresholds[i]
+                threshold = 0 if erleuchtung else self._effective_slot_threshold(i)
                 if sp.face_down and wissen >= threshold:
                     sp.start_flip(delay=delay)
                     delay += 0.1
@@ -1463,15 +1801,16 @@ class GameState:
                         continue
                     r[res] = r.get(res, 0) + cnt
             for res, amt in entry.get('dual_allocs', []):
-                if res == 'nichts':
-                    continue
+                if res in DUAL_PSEUDO_RES:
+                    continue  # nichts = kostenlos, Schwelle = nur vorausgesetzt
                 r[res] = r.get(res, 0) - amt
-            # Raserei: dynamisches Verdacht-Produkt = 5×(gewählte Kultisten)
+            # Raserei: dynamisches Verdacht-Produkt je gewähltem Kultisten
             if getattr(entry.get('card'), 'raserei_dynamic', False):
                 k = sum(amt for res, amt in entry.get('dual_allocs', [])
                         if res == 'kultist')
                 if k:
-                    r['verdacht'] = r.get('verdacht', 0) + 5 * k
+                    r['verdacht'] = (r.get('verdacht', 0)
+                                     + RASEREI_VERDACHT_JE_KULTIST * k)
             # Spiegelschliff: dynamisches Verdacht-Produkt = BASIS − bezahltes Geld
             if getattr(entry.get('card'), 'spiegel_schliff_dynamic', False):
                 geld = sum(amt for res, amt in entry.get('dual_allocs', [])
@@ -1479,7 +1818,48 @@ class GameState:
                 r['verdacht'] = r.get('verdacht', 0) + max(0, SPIEGEL_SCHLIFF_BASIS - geld)
         return r
 
+    def requirements_met(self, card, res_dict=None):
+        """Prüft die Mittellinien-Voraussetzungen: Ressourcen, die du HABEN musst,
+        um die Option überhaupt nutzen zu dürfen. Sie werden nie abgezogen.
+        Ohne res_dict wird gegen die Vorschau nach der laufenden Auswahl geprüft –
+        wer sein Wissen im selben Zug ausgibt, verliert damit auch den Zugang."""
+        reqs = getattr(card, 'requirements', None)
+        if not reqs:
+            return True
+        if res_dict is None:
+            res_dict = self.preview_after_selection()
+        return all(res_dict.get(res, 0) >= count for res, count, _ in reqs)
+
+    def _selection_reqs_survive(self, neue_inputs):
+        """Erfüllen die BEREITS gewählten Karten ihre Voraussetzungen noch, wenn
+        zusätzlich `neue_inputs` bezahlt werden?
+
+        Nötig, weil Auswahlen nur beim Anklicken geprüft werden: wer erst eine
+        Karte mit Wissensschwelle wählt und danach die Bibliothek (die echtes
+        Wissen zahlt), würde die Schwelle der ersten Karte nachträglich
+        unterschreiten. Die umgekehrte Reihenfolge fängt can_pay bereits ab."""
+        nachher = dict(self.preview_after_selection())
+        for res, cnt, recov in neue_inputs:
+            if isinstance(res, tuple) or recov == 'inf':
+                continue
+            nachher[res] = nachher.get(res, 0) - cnt
+        for entry in self.selection:
+            c = entry.get('card')
+            if c is not None and not self.requirements_met(c, nachher):
+                return False
+            # Bereits gewählte Dual-Schwellen zählen genauso: wer 4 auf die
+            # Wissensschwelle gelegt hat, braucht die 4 auch noch beim Commit.
+            for res, amt in entry.get('dual_allocs', []):
+                basis = SCHWELLEN_BASIS.get(res)
+                if basis is not None and nachher.get(basis, 0) < amt:
+                    return False
+        return True
+
     def can_pay(self, inputs, res_dict, card=None):
+        # Voraussetzungen gehen der Zahlung voraus: eine Option kann leistbar und
+        # trotzdem gesperrt sein.
+        if card is not None and not self.requirements_met(card, res_dict):
+            return False
         if card is not None and getattr(card, 'beschlagnahmung_dynamic', False):
             res_target, units = self._beschlagnahmung_target()
             cost = units * 2
@@ -1492,14 +1872,18 @@ class GameState:
             return res_dict.get('geld', 0) + res_dict.get('kontakt', 0) >= required
         needs     = {}
         inf_needs = {}
+        duals     = []
         for res, count, recov in inputs:
             if isinstance(res, tuple):
                 r1, r2 = res
                 # 'nichts' als eine Seite → immer bezahlbar (Spieler kann alles auf nichts setzen)
                 if r1 == 'nichts' or r2 == 'nichts':
                     continue
-                if res_dict.get(r1, 0) + res_dict.get(r2, 0) < count:
-                    return False
+                # Erst sammeln: geprüft wird unten gegen das, was nach den
+                # FESTEN Posten übrig bleibt. Sonst würde eine Karte mit
+                # „Dual 6 Vorrat + fest 9 Vorrat" denselben Vorrat zweimal
+                # verrechnen und als bezahlbar gelten, obwohl 15 nötig sind.
+                duals.append((r1, r2, count))
                 continue
             if recov == 'inf':
                 # ∞-Edukt wird NICHT aus der Ressourcenleiste bezahlt, sondern
@@ -1519,7 +1903,28 @@ class GameState:
                 continue  # verdacht-Kosten blockieren nie; Abzug wird auf 0 geclampt
             if res_dict.get(res, 0) - count < 0:
                 return False
+        # Duals gegen den Rest nach den festen Posten. Eine Schwellenseite
+        # steuert ihren Wissensbestand als Deckung bei, ohne verbraucht zu werden.
+        if duals:
+            rest = dict(res_dict)
+            for res, count in needs.items():
+                if res != 'verdacht':
+                    rest[res] = rest.get(res, 0) - count
+            for r1, r2, count in duals:
+                if (self._dual_avail(r1, rest) + self._dual_avail(r2, rest)) < count:
+                    return False
         return True
+
+    def auto_commit_pending_on(self, kind, idx):
+        """True, solange GENAU diese Karte in ihrer Doppelklick-Karenz steht
+        (s. _schedule_auto_commit). Reine Anzeige-Auskunft: der Renderer
+        unterdrückt für sie die Auswahl-Optik. Die Karte IST gewählt – aber ihr
+        Zug läuft ohnehin gleich von selbst los, und das kurze Aufblitzen von
+        blauem Kartengrund und Auswahlnummer sah aus wie ein Hänger. Nur die
+        Optik hängt daran, nicht die Auswahl selbst (is_card_selected bleibt
+        wahrheitsgemäß – sonst kippte die Bezahlbarkeits-Anzeige mit)."""
+        p = self._auto_commit_pending
+        return p is not None and p['kind'] == kind and p['idx'] == idx
 
     def is_card_selected(self, kind, idx):
         for i, entry in enumerate(self.selection):
@@ -1574,6 +1979,8 @@ class GameState:
     def click_slot(self, idx):
         if idx < 0 or idx >= SLOT_COUNT:
             return
+        if self.auto_commit_blocked():
+            return
         sp = self.slots[idx]
         if sp is None:
             if (self.pending_erleuchtung_discard is not None
@@ -1611,7 +2018,7 @@ class GameState:
             return
 
         preview = self.preview_after_selection()
-        eff_threshold = 0 if self.erleuchtung_active() else self.slot_wissen_thresholds[idx]
+        eff_threshold = 0 if self.erleuchtung_active() else self._effective_slot_threshold(idx)
         if (not getattr(card, 'immer_sichtbar', False)
                 and sp.face_down
                 and preview['wissen'] < eff_threshold):
@@ -1650,6 +2057,9 @@ class GameState:
                                   if not (e['kind'] == 'slot' and e['idx'] == idx)]
                 card.uses = card.original_uses
             return
+        # Diese Karte darf keiner bereits gewählten die Schwelle wegnehmen.
+        if not self._selection_reqs_survive(eff_in):
+            return
         # Gustav-Sondercheck: nutzung_rundenende erzwingt sofortiges commit_turn –
         # wenn dieses Auto-Commit eine tödliche Gefahr schöbe, lassen wir den
         # Klick gar nicht zu (analog zur Affordable-Anzeige im Renderer).
@@ -1657,10 +2067,7 @@ class GameState:
             return
         if getattr(card, 'benötigt_raecher_in_ketten', False) and not self._raecher_in_ketten_visible():
             return
-        _pol = self.polizei_block_reason(card)
-        if _pol == 'keine_gefahr':
-            return
-        if _pol == 'zu_viel_verdacht':
+        if self.polizei_block_reason(card) is not None:
             return
         if self.ablenkung_blocked(card):
             return
@@ -1674,7 +2081,10 @@ class GameState:
             card.uses = max(0, card.uses - 1)   # k−1 je Aktivierung (Anzeige k/n)
         self._resolve_card_duals(card)
         if getattr(card, 'ganzer_zug', False) or getattr(card, 'nutzung_rundenende', False):
-            self.commit_turn()
+            # Nicht sofort: erst die Doppelklick-Karenz abwarten (s.
+            # _schedule_auto_commit) – sonst ließe sich eine „X Züge"-Karte
+            # nie in den Speicher legen.
+            self._schedule_auto_commit('slot', idx)
 
     def click_choice_half(self, idx, half, click_rel=None):
         """ct_choice (TESTVERSION): ersetzt die Choice-Karte in Slot idx inplace
@@ -1688,7 +2098,7 @@ class GameState:
             return
         from cards import resolve_choice_option
         info = sp.card.choice_top if half == 'top' else sp.card.choice_bottom
-        opt  = resolve_choice_option(info['name'])
+        opt  = resolve_choice_option(info['name'], info)
         if opt is None:
             return
         # Erworbene Flags der Wahlkarte ans Kind vererben (z.B. 20%/50%-Rabatt,
@@ -1710,41 +2120,180 @@ class GameState:
     def switch_cost(self):
         return self.SWITCH_COST_TEST if config.TESTVERSION else self.SWITCH_COST
 
+    # Sperrfrist des Wechselpfeils nach einem Wechsel – auf DER KARTE, nicht auf
+    # dem Slot (sie wandert mit und vergeht mit ihr). Der Pfeil ist klein und
+    # lädt zum Doppelklick ein; die Zersprengung der alten Karte blockiert den
+    # Input NICHT (sprite.is_blocking deckt nur Bewegung ab), also drehte der
+    # zweite Klick die Karte prompt wieder zurück – zweimal bezahlt, nichts
+    # gewonnen. Die Frist läuft nur, während das Brett spielbar ist (s. tick).
+    FLIP_COOLDOWN = 2.0
+
+    def flip_cooldown_left(self, idx):
+        """Restliche Sperrfrist des Wechselpfeils in Slot idx (0.0 = frei)."""
+        sp = self.slots[idx] if 0 <= idx < SLOT_COUNT else None
+        return 0.0 if sp is None else getattr(sp, 'flip_cooldown', 0.0)
+
+    def flip_blocked_reason(self, idx):
+        """None = Wechsel erlaubt, sonst ein Grund-Schlüssel. EINZIGE Quelle:
+        flip_option UND der Renderer (Pfeilfarbe, Puls) fragen hier – wie bei
+        swap_blocked_reason darf sich der Renderer nicht auf die Wächter der
+        Eingabeschleife verlassen."""
+        if self.is_animating() or self.is_shuffling():
+            return 'busy'
+        if self.auto_commit_blocked():
+            return 'busy'          # in der Doppelklick-Karenz zählt nur der Doppelklick
+        sp = self.slots[idx] if 0 <= idx < SLOT_COUNT else None
+        if sp is None or sp.face_down:
+            return 'leer'
+        card = sp.card
+        if getattr(card, 'gegenkarte_key', None) is None:
+            return 'kein_ziel'
+        if config.TESTVERSION and not getattr(card, 'scalable', False):
+            return 'kein_ziel'
+        if getattr(sp, 'flip_cooldown', 0.0) > 0.0:
+            return 'cooldown'
+        # Eine laufende Zug-Auswahl steht dem Wechsel NICHT mehr im Weg: man
+        # soll sein Brett noch umbauen dürfen, während man den Zug plant.
+        # Ausgenommen ist genau die Karte, die selbst gewählt ist – ihr
+        # Auswahleintrag zeigte danach auf eine Karte, die es nicht mehr gibt.
+        if any(e['kind'] == 'slot' and e['idx'] == idx for e in self.selection):
+            return 'auswahl'
+        cost_res, cost_amt = self.switch_cost()
+        # Bezahlt wird aus dem, was NACH der Auswahl übrig bleibt – sonst gäbe
+        # man dieselbe Ressource zweimal aus und der Commit ginge ins Minus.
+        if self.preview_after_selection().get(cost_res, 0) < cost_amt:
+            return 'kosten'
+        # Und die schon gewählten Karten müssen ihre Schwellen behalten (die
+        # TESTVERSION zahlt den Wechsel in Wissen).
+        if not self._selection_reqs_survive([(cost_res, cost_amt, False)]):
+            return 'kosten'
+        return None
+
+    def can_flip(self, idx):
+        return self.flip_blocked_reason(idx) is None
+
     def flip_option(self, idx):
         """Switch-Pfeil: tauscht eine einfache Option INPLACE gegen ihre Gegenkarte.
         Die Gegenkarte erscheint im selben Slot, die alte Karte zerschellt darüber
-        (kein Ablage-Umweg). Kein Flip, wenn andere Karten vorausgewählt sind.
+        (kein Ablage-Umweg). Erlaubt/verboten entscheidet flip_blocked_reason.
 
         Kosten: Standardversion 5 Vorrat; TESTVERSION 3 Wissen (scalable-Gegenkarte,
         Level-Reset n→1)."""
-        if self.is_animating() or self.is_shuffling():
+        if self.flip_blocked_reason(idx) is not None:
             return
-        if self.selection:                           # andere Karten vorausgewählt
-            return
-        sp = self.slots[idx]
-        if sp is None or sp.face_down:
-            return
+        sp   = self.slots[idx]
         card = sp.card
-        if getattr(card, 'gegenkarte_key', None) is None:
-            return
-        if config.TESTVERSION and not getattr(card, 'scalable', False):
-            return
-        cost_res, cost_amt = self.switch_cost()
-        if self.resources.get(cost_res, 0) < cost_amt:
-            return
         from cards import make_gegenkarte
         gegen = make_gegenkarte(card)
         if gegen is None:
             return
+        cost_res, cost_amt = self.switch_cost()
         self.resources[cost_res] -= cost_amt
         # Inplace: Gegenkarte in den Slot, alte Karte zerschellt darüber (gibt die
         # neue darunter frei).
         ghost = CardSprite(card, sp.x, sp.y)
         ghost.start_destroy()
         self.flying_cards.append(ghost)
-        sp.card = gegen
+        sp.card          = gegen
+        sp.flip_cooldown = self.FLIP_COOLDOWN
+
+    def _tick_flip_cooldown(self, dt):
+        """Zählt die Wechsel-Sperrfristen herunter. Wie der Auto-Commit steht die
+        Uhr, solange ein Overlay auf den Spieler wartet – sonst verstriche die
+        Frist unbemerkt hinter einem Fenster."""
+        if self._awaiting_player_input():
+            return
+        for sp in self.slots:
+            if sp is not None and getattr(sp, 'flip_cooldown', 0.0) > 0.0:
+                sp.flip_cooldown = max(0.0, sp.flip_cooldown - dt)
+
+    # ── Tauschgriffe (Kontakt) ────────────────────────────────────────────────
+    # Sechs senkrechte Kartenpaare, je Spalte einer. Gegen Kontakte tauschen die
+    # beiden Karten einer Spalte ihre Plätze. Weil der Slot-Index zugleich die
+    # Position auf dem Förderband ist, ist das ein Zeitsprung von 11-2i
+    # Schritten: rechts rettet man eine Karte kurz vor dem Rauswurf um fast
+    # einen ganzen Umlauf, links verschiebt man nur die Reihenfolge zweier
+    # Nachbarn. Preis überall gleich – die Wahl der Spalte ist die Entscheidung.
+    # Geometrie und Begründung: config.SWAP_GAP_TOP ff.
+    #
+    # EINZIGE Preisquelle: der Renderer zeichnet genau so viele Kontaktpunkte
+    # ans Preisschild und setzt die Zahl in den Hover-Text ein. Wer hier ändert,
+    # ändert Kosten, Sperrgrund und Anzeige in einem.
+    SWAP_KONTAKT_KOSTEN = 3
+
+    @staticmethod
+    def swap_partner(idx):
+        """Der senkrecht gegenüberliegende Slot derselben Spalte."""
+        return SLOT_COUNT - 1 - idx
+
+    def swap_blocked_reason(self, idx):
+        """None = Tausch erlaubt. Sonst ein Schlüssel, den Renderer und Tooltip
+        anzeigen. Bewusst vollständig selbsttragend: der Renderer ruft das jeden
+        Frame auf und darf sich nicht auf die Wächter der Eingabeschleife
+        verlassen."""
+        if not (0 <= idx < SLOT_COUNT):
+            return 'ungueltig'
+        j = self.swap_partner(idx)
+        if self.game_over or self.game_won:
+            return 'busy'
+        if self.is_animating() or self.is_shuffling():
+            return 'busy'
+        # Offene Overlays / Zielmodi: ein Tausch mittendrin wäre nicht
+        # nachvollziehbar (und würde dem Zielmodus die Karte wegziehen).
+        if (self.pending_dual is not None
+                or self.pending_folge_choice is not None
+                or self.pending_card_target is not None
+                or self.pending_storage_select is not None
+                or self.pending_erleuchtung_discard is not None
+                or self.weitere_viewing is not None
+                or self.archiv_viewing is not None
+                or self.pile_browse is not None
+                or self.lange_hand_mode):
+            return 'busy'
+        # Wie beim Switch-Pfeil: nicht mitten in einer laufenden Zug-Auswahl.
+        if self.selection:
+            return 'auswahl'
+        a, b = self.slots[idx], self.slots[j]
+        if a is None or b is None:
+            # Ein echter Tausch, kein Verschieben: sonst wäre das Retten einer
+            # Karte auf einen leeren Platz eine Aktion ganz ohne Gegenleistung.
+            return 'leer'
+        if self._is_fixplatz(a) or self._is_fixplatz(b):
+            return 'fixplatz'
+        if getattr(a.card, 'schließer', False) or getattr(b.card, 'schließer', False):
+            return 'schließer'
+        if self.resources.get('kontakt', 0) < self.SWAP_KONTAKT_KOSTEN:
+            return 'kontakt'
+        return None
+
+    def can_swap(self, idx):
+        return self.swap_blocked_reason(idx) is None
+
+    def swap_slots(self, idx):
+        """Tauscht das senkrechte Kartenpaar der Spalte gegen
+        SWAP_KONTAKT_KOSTEN Kontakte."""
+        if self.swap_blocked_reason(idx) is not None:
+            return False
+        j    = self.swap_partner(idx)
+        a, b = self.slots[idx], self.slots[j]
+        self.resources['kontakt'] -= self.SWAP_KONTAKT_KOSTEN
+        self.slots[idx], self.slots[j] = b, a
+        a.move_to(SLOT_X[j],   SLOT_Y[j],   duration=ANIM_SHIFT)
+        b.move_to(SLOT_X[idx], SLOT_Y[idx], duration=ANIM_SHIFT)
+        # Die beiden Slots haben verschiedene Wissensschwellen: was nach oben
+        # wandert, kann zuklappen, was herunterkommt, sich öffnen.
+        # trigger_slot_flips arbeitet bidirektional und liest die bereits
+        # getauschte Liste.
+        self.trigger_slot_flips()
+        return True
 
     def undo_last(self):
+        # Ein Zug, der schon läuft, lässt sich nicht mehr zurücknehmen: seit die
+        # Karten getaktet aufgelöst werden, steht die Auswahl noch da, während
+        # die ersten Karten längst gewirkt haben. Ein ESC in dieser Lücke
+        # verschluckte sonst die letzte Karte des laufenden Zuges.
+        if self.resolve_active():
+            return
         if self.pending_erleuchtung_discard is not None:
             self.pending_erleuchtung_discard = None
             return
@@ -1761,6 +2310,18 @@ class GameState:
                 _c.uses = min(_c.original_uses, _c.uses + 1)   # k zurück
 
     # ── Generisches Doppelressourcen-System ──────────────────────────────────
+
+    @staticmethod
+    def _dual_avail(res, res_dict):
+        """Wie viele Einheiten dieser Dual-Seite stehen zur Verfügung?
+
+        None = unbegrenzt ('nichts'). Für eine Schwellen-Pseudoressource zählt
+        der Bestand der zugrundeliegenden echten Ressource: Wissen begrenzt, wie
+        hoch du die Wissensschwelle treiben kannst – abgezogen wird es nicht."""
+        if res == 'nichts':
+            return None
+        basis = SCHWELLEN_BASIS.get(res)
+        return max(0, res_dict.get(basis or res, 0))
 
     @staticmethod
     def _dual_step(mode, res1, res2, required):
@@ -1798,13 +2359,13 @@ class GameState:
         wenn die echte Ressource 0 ist (kein Geld → alles nichts = voller Verdacht)."""
         if res1 == 'nichts' or res2 == 'nichts':
             real_res = res2 if res1 == 'nichts' else res1
-            avail = max(0, preview_res.get(real_res, 0))
+            avail = self._dual_avail(real_res, preview_res)
             if avail == 0:
                 # Kein echtes Geld → alles nichts, automatisch auflösen
                 return True, []  # keine Deduktion nötig, nichts = kostenlos
             return False, None  # Spieler soll wählen wie viel er zahlt
-        a1 = max(0, preview_res.get(res1, 0))
-        a2 = max(0, preview_res.get(res2, 0))
+        a1 = self._dual_avail(res1, preview_res)
+        a2 = self._dual_avail(res2, preview_res)
         if a1 == 0:
             return True, [(res2, required)]
         if a2 == 0:
@@ -1897,11 +2458,12 @@ class GameState:
         res = st['res1'] if which == 1 else st['res2']
         key = 'n1' if which == 1 else 'n2'
         if st['mode'] == 'pay' and res != 'nichts':
-            if st.get('preview'):
-                avail = max(0, self.preview_after_selection().get(res, 0))
-            else:
-                avail = self.resources.get(res, 0)
-            if avail <= st[key]:
+            quelle = (self.preview_after_selection() if st.get('preview')
+                      else self.resources)
+            avail = self._dual_avail(res, quelle)
+            # Schwellenseite: die Schwelle darf nie über den eigenen Bestand
+            # steigen – sonst könnte man sie im Overlay gar nicht mehr erfüllen.
+            if avail is not None and avail <= st[key]:
                 return
         st[key] += 1
         st['log'].append(key)
@@ -1942,6 +2504,8 @@ class GameState:
             amt = st[key]
             if not amt:
                 continue
+            if res in DUAL_PSEUDO_RES:
+                continue  # weder Abzug noch Gutschrift – und nichts zu erstatten
             self.resources[res] = max(0, self.resources.get(res, 0) + sign * amt)
             if st['mode'] == 'pay':
                 self._dual_paid.append((res, amt))
@@ -1980,70 +2544,299 @@ class GameState:
         self.pending_dual  = None
         self._gain_steps   = []
 
-    # ── Weitere Optionen ──────────────────────────────────────────────────────
+    # ── Ferne Zukunft ─────────────────────────────────────────────────────────
+    # Zwei Zugänge auf denselben Stapel:
+    #   • Kultisten-Blick (click_weitere_optionen): kostet FERNE_BLICK_KULTISTEN
+    #     recycelte Kultisten und zeigt die obersten FERNE_WAHL_ANZAHL Karten –
+    #     genau die, die am Rundenende zur Wahl stehen. Während der Blick offen
+    #     ist, kann man beliebig oft für FERNE_BLICK_ZIEHEN_KULTISTEN eine der
+    #     gezeigten Karten sofort ziehen (click_weitere_viewing_ziehen); der
+    #     frei gewordene Platz füllt sich sofort nach. Am Ende: neu mischen
+    #     oder so lassen – der Reroll ist blind, das neue Blatt sieht man erst
+    #     am Rundenende.
+    #   • Rundenende-Wahl (ferne_wahl, s. unten): das eigentliche Interface.
+
+    FERNE_WAHL_ANZAHL       = 10   # gezeigte Karten (2 Reihen à 5)
+    # Preis je Wahlrunde (0-indiziert, Karten die shattern/für immer aus dem
+    # Spiel verschwinden): der erste Griff ist gratis, jeder weitere kostet
+    # eine Karte mehr. Bei FERNE_WAHL_ANZAHL=10 und vier Griffen macht das
+    # genau 0+1+2+3=6 Opfer + 4 Griffe = 10.
+    FERNE_OPFER_SCHEDULE    = (0, 1, 2, 3)
+    FERNE_BLICK_KULTISTEN         = 5   # Preis des Kultisten-Blicks (Overlay öffnen)
+    FERNE_BLICK_ZIEHEN_KULTISTEN  = 3   # Preis, im Blick eine Karte direkt zu ziehen
+
+    def kultisten_blick_moeglich(self):
+        """Der Blick lohnt nur, solange Mischen das Blatt überhaupt ändern kann:
+        bei ≤ FERNE_WAHL_ANZAHL Restkarten sieht man ohnehin den ganzen Stapel."""
+        return (len(self.weitere_optionen_pile) > self.FERNE_WAHL_ANZAHL
+                and not self.morgengrauen_phase())
 
     def click_weitere_optionen(self):
-        if self.weitere_viewing is not None or self.archiv_viewing is not None:
+        if (self.weitere_viewing is not None or self.archiv_viewing is not None
+                or self.ferne_wahl is not None):
             return
-        if not self.weitere_optionen_pile:
+        if not self.kultisten_blick_moeglich():
             return
-        if self.morgengrauen_phase():
+        if self.resources.get('kultist', 0) < self.FERNE_BLICK_KULTISTEN:
             return
-        if self.resources.get('kultist', 0) < 3:
-            return
-        self.resources['kultist'] -= 3
-        self.discard_pile.append(make_resource_card('kultist', amount=3))
-        n     = min(5, len(self.weitere_optionen_pile))
+        self.resources['kultist'] -= self.FERNE_BLICK_KULTISTEN
+        self.discard_pile.append(
+            make_resource_card('kultist', amount=self.FERNE_BLICK_KULTISTEN))
+        # Abgehoben (nicht nur angesehen): während des Blicks kann man Karten
+        # einzeln direkt ziehen (click_weitere_viewing_ziehen), daher müssen
+        # sie kurzzeitig aus dem Stapel raus. Der Rest kommt beim Schließen
+        # (commit_weitere_viewing) an derselben Stelle zurück.
+        n     = min(self.FERNE_WAHL_ANZAHL, len(self.weitere_optionen_pile))
         cards = [self.weitere_optionen_pile.pop(0) for _ in range(n)]
-        self.weitere_viewing = {'cards': cards, 'phase': 'auswahl', 'behalten': set()}
+        self.weitere_viewing = {'cards': cards, 'phase': 'blick'}
 
     def commit_weitere_viewing(self, chosen):
+        """Kultisten-Blick abschließen: 'shuffle' mischt, alles andere lässt.
+        Was noch im Blatt liegt (nicht direkt gezogen wurde), kommt zurück an
+        die Spitze der Fernen Zukunft."""
         if self.weitere_viewing is None:
             return
-        viewing  = self.weitere_viewing
-        cards    = viewing['cards']
-        phase    = viewing['phase']
-        behalten = viewing.get('behalten', set())
-
-        if phase == 'auswahl':
-            if isinstance(chosen, int) and 0 <= chosen < len(cards) and cards[chosen] is not None:
-                c = cards[chosen]
-                if self._schließer_visible():
-                    self.discard_pile.append(c)
-                else:
-                    self.draw_pile.insert(0, c)
-                cards[chosen] = None
-            viewing['phase'] = 'behalten'
-            return
-
-        if isinstance(chosen, int):
-            if 0 <= chosen < len(cards) and cards[chosen] is not None:
-                if chosen in behalten:
-                    behalten.discard(chosen)
-                else:
-                    behalten.add(chosen)
-                viewing['behalten'] = behalten
-            return
-
-        if chosen == 'cancel':
-            behalten = set()
-
-        verbleibend = [(i, c) for i, c in enumerate(cards) if c is not None]
-        oben  = [c for i, c in verbleibend if i in behalten]
-        unten = [c for i, c in verbleibend if i not in behalten]
-        for c in reversed(oben):
-            self.weitere_optionen_pile.insert(0, c)
-        self.weitere_optionen_pile.extend(unten)
-        if oben:
-            pass
-        else:
-            pass
+        rest = [c for c in self.weitere_viewing['cards'] if c is not None]
+        self.weitere_optionen_pile[0:0] = rest
+        if chosen == 'shuffle':
+            random.shuffle(self.weitere_optionen_pile)
         self.weitere_viewing = None
+
+    def click_weitere_viewing_ziehen(self, idx):
+        """Im Kultisten-Blick: für FERNE_BLICK_ZIEHEN_KULTISTEN eine der
+        gezeigten Karten sofort ziehen – wie der Archiv-Wahlgriff (oben auf den
+        Nachziehstapel, bei geschlossenem Umlauf auf die Ablage). Beliebig oft
+        wiederholbar. Der freie Platz füllt sich sofort mit der nächsten
+        Karte aus der Fernen Zukunft nach, falls noch eine da ist."""
+        if self.weitere_viewing is None or self.weitere_viewing['phase'] != 'blick':
+            return
+        if self.resources.get('kultist', 0) < self.FERNE_BLICK_ZIEHEN_KULTISTEN:
+            return
+        cards = self.weitere_viewing['cards']
+        if not (0 <= idx < len(cards) and cards[idx] is not None):
+            return
+        self.resources['kultist'] -= self.FERNE_BLICK_ZIEHEN_KULTISTEN
+        self.discard_pile.append(
+            make_resource_card('kultist', amount=self.FERNE_BLICK_ZIEHEN_KULTISTEN))
+        self._lege_oben_auf_nachziehstapel(cards[idx])
+        cards[idx] = (self.weitere_optionen_pile.pop(0)
+                      if self.weitere_optionen_pile else None)
+
+    # ── Ablage/Archiv durchblättern (reines Nachschlagen) ─────────────────────
+    # Beide Stapel wachsen im Lauf einer Partie auf Dutzende Karten, und bisher
+    # war nur die oberste zu sehen. Das Overlay zeigt sie seitenweise zu je
+    # PILE_BROWSE_PER_PAGE – links oben die zuletzt dorthin gelegte. Es ändert
+    # nichts am Spiel: kein Griff, kein Preis, nur Ansehen.
+
+    PILE_BROWSE_PER_PAGE = 10
+
+    def pile_browse_cards(self):
+        """Der durchgeblätterte Stapel, NEUESTE ZUERST.
+
+        Die beiden Stapel wachsen an entgegengesetzten Enden – die Ablage per
+        append, das Archiv per insert(0) – also dreht nur die Ablage um. Genau
+        so zeichnet der Renderer auch ihre Deckkarte."""
+        if self.pile_browse is None:
+            return []
+        if self.pile_browse['pile'] == 'discard':
+            return list(reversed(self.discard_pile))
+        return list(self.archiv_pile)
+
+    def open_pile_browse(self, which):
+        """Öffnet das Nachschlage-Overlay für 'discard' oder 'archiv'."""
+        if self.pile_browse is not None or self._awaiting_player_input():
+            return
+        self.pile_browse = {'pile': which, 'page': 0}
+        if not self.pile_browse_cards():
+            self.pile_browse = None          # leerer Stapel – nichts zu sehen
+
+    def close_pile_browse(self):
+        self.pile_browse = None
+
+    def pile_browse_pages(self):
+        n = self.PILE_BROWSE_PER_PAGE
+        return max(1, (len(self.pile_browse_cards()) + n - 1) // n)
+
+    def pile_browse_page_cards(self):
+        if self.pile_browse is None:
+            return []
+        n = self.PILE_BROWSE_PER_PAGE
+        # Der Stapel wächst weiter, während man blättert (auf der Ablage landen
+        # laufend Karten) – die Seite deshalb jedes Mal nachklemmen.
+        p = min(self.pile_browse['page'], self.pile_browse_pages() - 1)
+        self.pile_browse['page'] = p
+        return self.pile_browse_cards()[p * n:(p + 1) * n]
+
+    def pile_browse_step(self, delta):
+        """Eine Seite weiter/zurück, umlaufend."""
+        if self.pile_browse is None:
+            return
+        self.pile_browse['page'] = ((self.pile_browse['page'] + delta)
+                                    % self.pile_browse_pages())
+
+    # ── Rundenende-Wahl aus der Fernen Zukunft ────────────────────────────────
+
+    def _ferne_wahl_faellig(self):
+        """True, wenn der Reshuffle das Auswahlinterface öffnen soll.
+
+        Der Eremit ist hier kein Sonderfall mehr: früher sperrte
+        `morgengrauen_phase()` die Wahl, aber die Sperre traf den falschen
+        Umlauf. `_fire_schließer_discard` verwandelt den Schließer über seine
+        Folgekarten (WirdZu), BEVOR es den Reshuffle startet – zur Prüfzeit trug
+        die Karte also längst ihre neue Identität. Ergebnis: der Predigt-Umlauf
+        (Jucken → Morgengrauen) schob blind nach, ausgerechnet der stille
+        Morgengrauen-Umlauf (Morgengrauen → Jucken) bekam die Wahl. Beide
+        Umläufe öffnen sie jetzt.
+
+        Nicht betroffen: `kultisten_blick_moeglich()` sperrt den bezahlten
+        Vorab-Blick weiterhin während des Morgengrauens."""
+        return (bool(self.weitere_optionen_pile)
+                and not getattr(self, 'tutorial_no_ferne_wahl', False)
+                and not getattr(self, 'tutorial_hide_weitere', False))
+
+    def _open_ferne_wahl(self):
+        n = min(self.FERNE_WAHL_ANZAHL, len(self.weitere_optionen_pile))
+        cards = [self.weitere_optionen_pile.pop(0) for _ in range(n)]
+        self.ferne_wahl   = {'cards': cards, 'phase': 'wahl', 'offen': 0, 'griff': 0}
+        self._ferne_picks = []
+
+    def _ferne_rest(self):
+        return [c for c in self.ferne_wahl['cards'] if c is not None]
+
+    def _ferne_naechster_preis(self):
+        """Preis (Karten ins Archiv) des Griffs, der als Nächstes gewählt wird –
+        für die Anzeige in der Wahlphase, bevor der Griff passiert."""
+        idx      = min(self.ferne_wahl['griff'], len(self.FERNE_OPFER_SCHEDULE) - 1)
+        preis    = self.FERNE_OPFER_SCHEDULE[idx]
+        nach_wahl = len(self._ferne_rest()) - 1
+        return max(0, min(preis, nach_wahl))
+
+    def ferne_wahl_ablauf(self):
+        """Der ganze Ablauf der Rundenende-Wahl als Liste von Schritten, plus
+        der Index des Schritts, auf dem der Spieler gerade steht:
+        ([(kind, n), …], aktueller_index).
+
+        kind ist 'wahl' oder 'opfer'. Der Renderer macht daraus die Leiste über
+        den Karten – so muss der Ablauf nirgends mehr in Worten erklärt werden
+        (weder im Overlay noch im Tutorial), man sieht ihn.
+        """
+        sched    = self.FERNE_OPFER_SCHEDULE
+        schritte = []
+        starts   = []                     # Index des Wahl-Schritts je Griff
+        for preis in sched:
+            starts.append(len(schritte))
+            schritte.append(('wahl', 1))
+            # Auch der Gratis-Griff bekommt seinen Preis-Schritt („0 zerstören").
+            # Er leuchtet nie – aber ohne ihn stünden zwei gleiche Wahl-Felder
+            # nebeneinander und das Muster wäre nicht mehr zu erkennen.
+            schritte.append(('opfer', preis))
+
+        wahl  = self.ferne_wahl
+        griff = wahl['griff'] if wahl else 0
+        if wahl and wahl['phase'] == 'opfer':
+            # Der Griff ist getan, sein Preis läuft gerade.
+            g   = min(max(griff - 1, 0), len(sched) - 1)
+            idx = starts[g] + 1
+        else:
+            # Ab dem letzten Eintrag wiederholt sich der Preis – dann steht der
+            # Zeiger dauerhaft auf dem letzten Griff.
+            idx = starts[min(griff, len(sched) - 1)]
+        return schritte, idx
+
+    def _ferne_shatter(self, idx):
+        """Löst die Karte an Position idx sichtbar auf und entfernt sie aus dem
+        Spiel – wie _archiv_shatter, aber im (ggf. zweizeiligen) Ferne-Raster.
+        Kein Stapel bekommt sie zurück."""
+        cards = self.ferne_wahl['cards']
+        card  = cards[idx]
+        if card is None:
+            return
+        cards[idx] = None
+        x, y = self._ferne_overlay_pos(idx, len(cards))
+        sp = CardSprite(card, x, y, face_down=False)
+        sp.render_affordable       = False
+        sp.render_highlight_danger = False
+        sp.start_destroy()
+        self.flying_cards.append(sp)
+
+    @staticmethod
+    def _ferne_overlay_pos(idx, n):
+        """Bildschirmposition der idx-ten Karte im Ferne-Zukunft-Raster (bis
+        zu 5 Spalten, danach zweite Reihe) – muss mit renderer._ferne_grid
+        übereinstimmen, damit der Shatter dort zerspringt, wo die Karte lag."""
+        cols    = 5
+        gap     = 24
+        rows    = [list(range(i, min(i + cols, n))) for i in range(0, n, cols)]
+        total_h = len(rows) * CARD_H + (len(rows) - 1) * gap
+        top     = (HEIGHT - total_h) // 2
+        for r, row in enumerate(rows):
+            if idx in row:
+                k  = row.index(idx)
+                w  = len(row) * CARD_W + (len(row) - 1) * gap
+                x0 = (WIDTH - w) // 2
+                return x0 + k * (CARD_W + gap), top + r * (CARD_H + gap)
+        return (WIDTH - CARD_W) // 2, (HEIGHT - CARD_H) // 2   # Fallback
+
+    def _ferne_finish(self):
+        """Auswahl beenden: der Rest geht zurück in die Ferne Zukunft, die
+        danach gemischt wird (damit der nächste Blick ein neues Blatt zeigt).
+        Anschließend läuft der eigentliche Reshuffle los."""
+        self.weitere_optionen_pile.extend(self._ferne_rest())
+        random.shuffle(self.weitere_optionen_pile)
+        self.ferne_wahl = None
+        self.reshuffle_with_consumption()
+
+    def commit_ferne_wahl(self, chosen):
+        if self.ferne_wahl is None:
+            return
+        wahl  = self.ferne_wahl
+        cards = wahl['cards']
+
+        # ── Opferphase: PFLICHT, Leertaste/ESC helfen hier nicht ──────────────
+        if wahl['phase'] == 'opfer':
+            if not isinstance(chosen, int):
+                return
+            if not (0 <= chosen < len(cards) and cards[chosen] is not None):
+                return
+            self._ferne_shatter(chosen)
+            wahl['offen'] -= 1
+            if wahl['offen'] <= 0:
+                wahl['phase'] = 'wahl'
+                if not self._ferne_rest():
+                    self._ferne_finish()
+            return
+
+        # ── Wahlphase: hochholen oder aufhören ───────────────────────────────
+        if not isinstance(chosen, int):
+            self._ferne_finish()
+            return
+        if not (0 <= chosen < len(cards) and cards[chosen] is not None):
+            return
+
+        self._ferne_picks.append(cards[chosen])
+        cards[chosen] = None
+
+        # Preis steigt Griff für Griff: der erste ist gratis (0), dann
+        # 1, 2, 3 Karten, die sich auflösen – oder was noch da ist, falls der
+        # Stapel vorher zur Neige geht.
+        idx   = min(wahl['griff'], len(self.FERNE_OPFER_SCHEDULE) - 1)
+        offen = min(self.FERNE_OPFER_SCHEDULE[idx], len(self._ferne_rest()))
+        wahl['griff'] += 1
+        if not self._ferne_rest():
+            self._ferne_finish()
+            return
+        if offen <= 0:
+            # Gratis-Griff: zurück in die Wahlphase, ohne Pflicht-Opfer – der
+            # Spieler kann weiterwählen oder mit Leertaste aufhören.
+            wahl['phase'] = 'wahl'
+            return
+        wahl['phase'] = 'opfer'
+        wahl['offen'] = offen
 
     # ── Unbenutzte Optionen ───────────────────────────────────────────────────
 
     def click_archiv(self):
-        if self.runde1_info_sprite is not None:
+        if self.schutz_info_sprite is not None:
             return
         if self.weitere_viewing is not None or self.archiv_viewing is not None:
             return
@@ -2064,6 +2857,22 @@ class GameState:
 
     def _archiv_rest(self):
         return [c for c in self.archiv_viewing['cards'] if c is not None]
+
+    def archiv_ablauf(self):
+        """Ablauf des Archivblicks als Schrittliste + aktueller Index –
+        dasselbe Prinzip wie ferne_wahl_ablauf, nur kürzer: fünf Karten geben
+        genau zwei Griffe her, der zweite räumt den Rest ab.
+
+        kind: 'wahl' | 'opfer' | 'rest'.
+        """
+        schritte = [('wahl', 1), ('opfer', self.ARCHIV_OPFER_PRO_RUNDE[0]),
+                    ('wahl', 1), ('rest', 0)]
+        v = self.archiv_viewing
+        if v is None:
+            return schritte, 0
+        if v['phase'] == 'opfer':
+            return schritte, 1
+        return schritte, 2 if v['runde'] >= 1 else 0
 
     def _archiv_shatter(self, idx):
         """Löst die Karte an Position idx sichtbar auf und entfernt sie aus dem
@@ -2125,10 +2934,7 @@ class GameState:
 
         c = cards[chosen]
         cards[chosen] = None
-        if self._schließer_visible():
-            self.discard_pile.append(c)
-        else:
-            self.draw_pile.insert(0, c)
+        self._lege_oben_auf_nachziehstapel(c)
         viewing['runde'] += 1
 
         # Wie viele Karten kostet diese Runde?
@@ -2149,8 +2955,16 @@ class GameState:
 
     # ── Zug ausführen ─────────────────────────────────────────────────────────
 
-    def commit_turn(self):
+    def commit_turn(self, auto=False):
+        """Bestätigt den Zug. `auto=True` markiert eine AUTOMATISCHE Bestätigung
+        aus einer laufenden Zug-Sequenz (_tick_auto_push) – nur der Hirte
+        unterscheidet das bisher (siehe _apply_predigt)."""
         if self.game_over:
+            return False
+        if self.resolve_active() or self._wunden_queue:
+            # Der vorige Zug arbeitet noch seine Karten ab bzw. eine Wunde wartet
+            # auf ihren Einflug. Ein zweiter Commit würde die laufende Queue
+            # überschreiben und den Rest des Zuges verschlucken.
             return False
         if self._schützer_busy_count > 0:
             # Während des Schützer-Abfang-Fluges sind Eingaben (auch Multi-Space) gesperrt.
@@ -2164,6 +2978,12 @@ class GameState:
         if self.pending_folge_choice is not None:
             return False
 
+        # Ab hier geht der Zug durch (auch der Dual-Umweg endet in
+        # _execute_commit). Eine noch laufende Doppelklick-Karenz ist damit
+        # erledigt – sonst schöbe der Timer nach einer Leertaste einen zweiten
+        # Commit hinterher.
+        self.cancel_auto_commit()
+
         incomplete = self._incomplete_kombi_groups()
         if incomplete:
             self._trigger_kombi_flash(incomplete)
@@ -2172,19 +2992,33 @@ class GameState:
         pay_steps = self._build_pay_steps()
         if pay_steps:
             self._dual_paid = []
-            self._start_dual_queue(pay_steps, self._execute_commit)
+            self._start_dual_queue(pay_steps, lambda: self._execute_commit(auto))
             return False
 
         self._dual_paid = []
-        self._execute_commit()
+        self._execute_commit(auto)
         return True
 
+    @staticmethod
+    def _rabia_ziel(c):
+        """Worauf Rabias Rabatt wirkt.
+
+        Zwei Familien, bewusst dieselbe Zahl: die Gottesoptionen (der Parasit
+        sitzt den Göttern am nächsten) UND jede abkaufbare Gefahr. Passive
+        Gefahren und solche ohne Edukt lassen sich nicht abkaufen – ein
+        Rabattchip auf ihnen wäre ein Versprechen ohne Gegenwert."""
+        if getattr(c, 'divine_option', False):
+            return True
+        return (c.card_type == CT_DANGER
+                and not getattr(c, 'passiv', False)
+                and bool(getattr(c, 'inputs', None)))
+
     def _refresh_dynamic_cards(self):
-        """Aktualisiert Edukt von Raserei-Karten (dual vorrat/kultist, Menge =
-        max(1, aktuelle Kultisten)) und synchronisiert Rabias Live-Rabatt: solange
-        Rabia sichtbar liegt, tragen ALLE Gottesoptionen 20% Rabatt (rabatt_20);
-        wird Rabia unsichtbar, entfernt der Sync das Flag wieder – auch von
-        Gottesoptionen, die selbst nicht mehr sichtbar sind (Marker rabia_rabatt).
+        """Synchronisiert Rabias Live-Rabatt: solange Rabia sichtbar liegt,
+        tragen ALLE Gottesoptionen UND alle abkaufbaren Gefahren 20% Rabatt
+        (rabatt_20, s. _rabia_ziel); wird Rabia unsichtbar, entfernt der Sync
+        das Flag wieder – auch von Karten, die selbst nicht mehr sichtbar sind
+        (Marker rabia_rabatt).
 
         Außerdem: 'Bringe einen Rächer der Götter endgültig zu Fall' löst sich
         auf, sobald KEIN Rächer in Ketten mehr im Spiel ist. Das lief früher nur
@@ -2193,29 +3027,31 @@ class GameState:
         gar nicht erst mit einem Ziel und blieb dauerhaft unbenutzbar im Umlauf
         hängen. Der Existenz-Check ist an den ohnehin laufenden Durchlauf über
         alle Stapel gehängt (kein zusätzlicher Scan)."""
-        cnt = max(1, self.resources.get('kultist', 0))
-        new_inputs = [(('vorrat', 'kultist'), cnt, False)]
         rabia_vis = self._rabia_visible()
         hat_bringe_karte = False
 
+        # Raserei wird hier NICHT mehr angefasst: ihr Edukt ist seit dem Umbau
+        # fest (RASEREI_KOSTEN Dual vorrat/kultist), nur ihr Produkt bleibt
+        # dynamisch (s. _apply_slot_card).
         def _patch(c):
             nonlocal hat_bringe_karte
             if c is None:
                 return
             if getattr(c, 'extra', None) == 'bringe_raecher_zu_fall':
                 hat_bringe_karte = True
-            if getattr(c, 'raserei_dynamic', False):
-                c.inputs = list(new_inputs)
-            if getattr(c, 'divine_option', False):
-                if rabia_vis and not getattr(c, 'rabatt_50', False):
-                    if not getattr(c, 'rabia_rabatt', False):
-                        c.rabatt_20 = True
-                        c.flags.add('rabatt_20')
-                        c.rabia_rabatt = True
-                elif getattr(c, 'rabia_rabatt', False):
-                    c.rabatt_20 = False
-                    c.flags.discard('rabatt_20')
-                    c.rabia_rabatt = False
+            # Das Entziehen steht bewusst AUSSERHALB der Ziel-Prüfung: verliert
+            # eine Karte ihre Ziel-Eigenschaft (die Lange Hand macht aus einer
+            # Option eine Gefahr), muss der Marker trotzdem aufgeräumt werden.
+            if (self._rabia_ziel(c) and rabia_vis
+                    and not getattr(c, 'rabatt_50', False)):
+                if not getattr(c, 'rabia_rabatt', False):
+                    c.rabatt_20 = True
+                    c.flags.add('rabatt_20')
+                    c.rabia_rabatt = True
+            elif getattr(c, 'rabia_rabatt', False):
+                c.rabatt_20 = False
+                c.flags.discard('rabatt_20')
+                c.rabia_rabatt = False
 
         for c in self.draw_pile:
             _patch(c)
@@ -2234,14 +3070,32 @@ class GameState:
         for c in self.archiv_pile:
             _patch(c)
 
+        # Blender: Kultisten-Edukt + Wissensschwelle live an den aktuellen
+        # Slot gekoppelt (X = 11 − Index, 0-basiert) – je näher der Ablage,
+        # desto günstiger. Nur relevant, solange er wirklich in einem Slot
+        # liegt (sonst zeigt/verlangt eine Karte im Zieh-/Ablagestapel nichts).
+        for i, sp in enumerate(self.slots):
+            if sp is not None and getattr(sp.card, 'blender_dynamic', False):
+                x = max(0, 11 - i)
+                sp.card.inputs       = [('kultist', x, False)]
+                sp.card.requirements = [('wissen', x, 'req')]
+
         if hat_bringe_karte:
             self._on_geketteter_raecher_removed()
 
+        # Schattenspender (Blender) ändert Slot-Schwellen live über
+        # Kartenbewegung hinweg – hier reicht ein Resync pro Tick statt jede
+        # Bewegungsstelle (_cascade_draw, _shift_left_to_right, …) einzeln zu
+        # treffen. trigger_slot_flips ist idempotent (no-op ohne Mismatch).
+        self.trigger_slot_flips()
+
     def morgengrauen_phase(self):
         """True während des Morgengrauen-Zyklus (zweite Phase des Eremiten:
-        keine Predigt, keine 'Weitere Optionen'-Rekrutierung). Wird über die
-        'alles_zu_seiner_zeit'-Flag des aktuellen Schließers erkannt –
-        unabhängig davon, ob der Schließer im Slot oder im Deck liegt."""
+        keine Predigt, kein bezahlter Kultisten-Blick, kein Mischen per Enter).
+        Wird über die 'alles_zu_seiner_zeit'-Flag des aktuellen Schließers
+        erkannt – unabhängig davon, ob der Schließer im Slot oder im Deck liegt.
+        Die Rundenende-Wahl aus der Fernen Zukunft hängt NICHT mehr daran, s.
+        _ferne_wahl_faellig."""
         def _is_morgengrauen_schließer(c):
             return (c is not None
                     and getattr(c, 'schließer', False)
@@ -2271,9 +3125,71 @@ class GameState:
                 return True
         return False
 
+    # ── Raserei: Live-Nachschub, solange Morgengrauen noch im Deck liegt ──────
+    def _morgengrauen_im_nachziehstapel(self):
+        """True, solange der Morgengrauen-Schließer noch im Nachziehstapel liegt,
+        also noch nicht auf dem Spielfeld angekommen ist. Sobald er in einem Slot
+        (oder Speicher) liegt, ist die Nacht da und der Nachschub hört auf –
+        es gäbe dann auch kein „über Morgengrauen" mehr im Stapel."""
+        for c in self.draw_pile:
+            if (getattr(c, 'schließer', False)
+                    and getattr(c, 'alles_zu_seiner_zeit', False)):
+                return True
+        return False
+
+    def _raserei_live_insert(self, n):
+        """Legt n Raserei ganz unten in den Nachziehstapel – direkt ÜBER den
+        Schließer. Sie kommen damit noch im laufenden Umlauf, kurz bevor
+        Morgengrauen den Stapel schließt."""
+        idx = len(self.draw_pile)
+        for i, c in enumerate(self.draw_pile):
+            if getattr(c, 'schließer', False):
+                idx = i
+                break
+        for _ in range(n):
+            self.draw_pile.insert(idx, make_insert_card('raserei'))
+
+    def _tick_raserei_live(self):
+        """Unsägliches Verlangen: Nachschub, solange Morgengrauen noch im Deck
+        liegt. Zwei Quellen, beide gleich behandelt und beide unten über den
+        Schließer gelegt:
+          • jeder neu gewonnene Kultist  → 1 Raserei
+          • jede Stufe, um die die VORRAT-Gefahr STEIGT → 1 Raserei
+        Nur nach oben: sinkt eine der beiden Zahlen, zieht der Wasserstand
+        stillschweigend nach (kein Nachschub, aber ein erneuter Anstieg füttert
+        wieder).
+
+        Bewusst als Wasserstands-Vergleich statt als Hook an jeder Quelle: so
+        zählt wirklich JEDE Gewinnung bzw. JEDE Eskalation – Predigt, Option,
+        Operation, Freundschaft, Overlay-Wahl, Reshuffle-Upgrade, danger_mods –
+        ohne dass eine neue Quelle das je vergessen könnte."""
+        n_neu = 0
+
+        kult = max(0, self.resources.get('kultist', 0))
+        if kult > self._raserei_kultist_watermark:
+            n_neu += kult - self._raserei_kultist_watermark
+        self._raserei_kultist_watermark = kult
+
+        hunger = max(0, self.danger_levels.get('vorrat', 0))
+        if hunger > self._raserei_vorrat_watermark:
+            n_neu += hunger - self._raserei_vorrat_watermark
+        self._raserei_vorrat_watermark = hunger
+
+        if n_neu and self._morgengrauen_im_nachziehstapel():
+            self._raserei_live_insert(n_neu)
+
     def _flag_visible(self, attr):
         """True, wenn irgendeine sichtbare Karte (Slot/Speicher) das Attribut
-        attr (z.B. 'joshua_aktiv') auf True hat."""
+        attr (z.B. 'joshua_aktiv') auf True hat.
+
+        Während ein Zug abgearbeitet wird, antwortet stattdessen die Momentauf-
+        nahme vom Zugbeginn (_aura_snapshot). Sonst hinge das Ergebnis eines
+        Zuges an der Klickreihenfolge: seit die Karten EINZELN wegfliegen, wäre
+        eine Aura (Bunter Hund, Joshua, Wiederverwertung) für alle Karten
+        erloschen, die nach ihrer eigenen Karte an der Reihe sind."""
+        snap = getattr(self, '_aura_snapshot', None)
+        if snap is not None and attr in snap:
+            return snap[attr]
         for sp in self.slots:
             if sp is not None and not sp.face_down and getattr(sp.card, attr, False):
                 return True
@@ -2298,17 +3214,25 @@ class GameState:
                 return True
         return False
 
-    def _macht_unverwundbar_active(self):
-        """True wenn eine sichtbare Karte mit macht_unverwundbar-Flag in Slot
-        oder Speicher liegt (schützt gegen fremde tödliche Gefahren)."""
-        for sp in self.slots:
-            if (sp is not None and not sp.face_down
-                    and getattr(sp.card, 'macht_unverwundbar', False)):
-                return True
-        for sp in self.storage_slots:
-            if sp is not None and getattr(sp.card, 'macht_unverwundbar', False):
-                return True
-        return False
+    def _on_mond_schützer_zerstört(self):
+        """„Bei Zerstörung: Der Blutmond zieht weiter."
+
+        Läuft, sobald die Leben der Mond-Gefahr ab Lv.4 aufgebraucht sind und
+        die Karte sich auflöst. Das ist der EINZIGE Ausgang, der den Blutmond
+        beendet – abwenden lässt sich die Mond-Gefahr nicht mehr (sie ist auf
+        allen Stufen passiv).
+
+        Zwei Dinge gehören untrennbar zusammen und stehen deshalb hier an einer
+        Stelle: die Fixplatzkarte „Der Blutmond hält an" verschwindet, UND der
+        Mond-Gefahrzähler fällt auf 0. Ohne das zweite bliebe der Zähler auf 4
+        bzw. 5 stehen, obwohl keine Mond-Karte mehr im Spiel ist – und die
+        Anzeige behauptete eine Gefahr, die niemand mehr abwenden könnte."""
+        self.danger_levels['mond'] = 0
+        self._remove_card_from_play('blutmond_haelt_an')
+
+    def _ist_mond_schützer(self, card):
+        """True für die Mond-Gefahr ab Lv.4 – Schützer und Gefahr in einem."""
+        return getattr(card, 'mond_schützer', False)
 
     def _remove_ritual_gruppe(self, gruppe):
         """Entfernt alle Karten einer Ritual-Gruppe aus Stapeln, Slots und Speicher."""
@@ -2340,23 +3264,34 @@ class GameState:
         """True wenn die Karte rabatt_20 oder rabatt_50 trägt."""
         return getattr(card, 'rabatt_20', False) or getattr(card, 'rabatt_50', False)
 
-    def _find_waechter_sprite(self):
-        """Findet den ersten sichtbaren Schützer für den Schwäche/Verletzung-Block
-        (CardSprite, slot_idx). slot_idx ist der Slot-Index oder None für Speicher;
-        (None, None) wenn nicht gefunden."""
-        for i, sp in enumerate(self.slots):
-            if sp is not None and not sp.face_down and getattr(sp.card, 'schützt', False):
-                return sp, i
-        for sp in self.storage_slots:
-            if sp is not None and getattr(sp.card, 'schützt', False):
-                return sp, None
-        return None, None
+    # Leben, die ein Schützer für das Abfangen EINER tödlichen Gefahr bezahlt.
+    # Pauschal – unabhängig von Gefahrtyp, Level oder Rächer-Herkunft. Vorher
+    # kostete es das Gefahr-Level (bzw. 3 beim Rächer); damit war ein Wächter
+    # gegen die eine tödliche Gefahr billig und gegen die nächste teuer, ohne
+    # dass man das der Karte ansah.
+    SCHUETZER_TOD_KOSTEN = 5
 
     def _find_schützt_vor_tod_sprite(self):
-        """Sucht einen Schützer (schützt) in Slots und Speicher.
-        Reihenfolge: Slot 11 → 0, dann Speicher. Gibt (CardSprite, slot_idx) zurück.
-        Zählt auch Karten, die sich gerade sichtbar drehen (flipping to face_up)."""
-        for i in range(SLOT_COUNT - 1, -1, -1):
+        """Sucht DEN Schützer (schützt), der als nächster anspringt – in Slots
+        und Speicher.
+
+        EINZIGE Quelle der Reihenfolge. Sie gilt gleichermaßen für den Abfang
+        tödlicher Gefahren UND für den Schwäche-/Verletzungs-Block; beide
+        springen damit immer beim selben, dem ÄUSSERSTEN Schützer an:
+
+            Slot 0 → 1 → … → 11, danach Speicher 1 → Speicher 2.
+
+        Slot 0 ist der von der Ablage am WEITESTEN entfernte Platz – der
+        Schützer, der dort liegt, hätte noch am längsten Zeit. Er geht zuerst;
+        die vorderen bleiben als letzte Reserve liegen. Die beiden Speicher
+        kommen ganz zum Schluss: was man dort geparkt hat, ist bewusst aus dem
+        Förderband genommen und wird erst angetastet, wenn auf dem Brett kein
+        Schützer mehr liegt.
+
+        Zählt auch Karten, die sich gerade sichtbar drehen (flipping to
+        face_up). Rückgabe: (Sprite, idx) mit idx ≥ 0 = Slot-Index,
+        idx < 0 = Speicherslot −(si+1); (None, None) wenn keiner da ist."""
+        for i in range(SLOT_COUNT):
             sp = self.slots[i]
             if sp is None:
                 continue
@@ -2371,10 +3306,10 @@ class GameState:
 
     def _try_launch_schützer(self, danger_card, downgrade_res=None):
         """Startet die Schützer-Flugroutine, wenn ein Wächter/Rächer in Ketten
-        verfügbar ist. Der dichteste Schützer fliegt zur Ablage, verliert dort
-        Leben (= Gefahr-Level, Rächer pauschal 3, nie unter 0), stuft optional
-        die S/V-Kaskade einmal herab und kehrt – falls noch Leben übrig – an
-        seinen Platz zurück. Während des Fluges sind Eingaben gesperrt.
+        verfügbar ist. Der äußerste Schützer fliegt zur Ablage, verliert dort
+        SCHUETZER_TOD_KOSTEN Leben, stuft optional die S/V-Kaskade einmal herab
+        und kehrt – falls noch Leben übrig – an seinen Platz zurück. Während
+        des Fluges sind Eingaben gesperrt.
 
         Legt die Gefahrkarte selbst auf die Ablage (keine Niederlage) und gibt
         True zurück, wenn ein Schützer gestartet wurde, sonst False."""
@@ -2394,12 +3329,8 @@ class GameState:
             origin = ('storage', si, STORE_X[si], STORE_Y)
         else:
             origin = ('none', None, prot_sp.x, prot_sp.y)
-        if getattr(danger_card, 'is_raecher', False):
-            loss = 3
-        else:
-            loss = max(1, getattr(danger_card, 'danger_level', 1))
         prot_sp.schützer_origin        = origin
-        prot_sp.schützer_uses_loss     = loss
+        prot_sp.schützer_uses_loss     = self.SCHUETZER_TOD_KOSTEN
         prot_sp.schützer_downgrade_res = downgrade_res
         prot_sp.schützer_phase         = 'to_discard'
         prot_sp.discard_on_arrive      = False
@@ -2437,18 +3368,50 @@ class GameState:
                 sp.collapsed = True
         return n
 
+    # Die beiden Karten, die Erleuchtungen ins Deck legen. Sie sind BASE-
+    # Optionen (kein Insert-Key), deshalb werden sie über ihren Namen erkannt –
+    # dieselbe Quelle wie die Schließer-Sperre in click_slot.
+    SEHER_NAMEN = ('Prophet', 'Großer Seher')
+
+    def _entferne_seher(self):
+        """Entfernt beide Sehertypen restlos aus dem Spiel (Effekt „Entfernt
+        Seher" der Dämmerung, feuert beim Herausschieben).
+
+        Vorher löste die Dämmerung nur nachgezogene Seher/Erleuchtungen einzeln
+        beim Ziehen auf; die Karten blieben also im Kreislauf und tauchten
+        immer wieder als Blitzanimation auf. Jetzt sind sie einmal weg – die
+        Nacht nimmt dem Orakel die fremden Augen, nicht bloß deren Auftritte."""
+        def _ist_seher(c):
+            return getattr(c, 'name', None) in self.SEHER_NAMEN
+        self.draw_pile    = [c for c in self.draw_pile    if not _ist_seher(c)]
+        self.discard_pile = [c for c in self.discard_pile if not _ist_seher(c)]
+        self.weitere_optionen_pile = [c for c in self.weitere_optionen_pile
+                                      if not _ist_seher(c)]
+        self.archiv_pile  = [c for c in self.archiv_pile  if not _ist_seher(c)]
+        for i, sp in enumerate(self.slots):
+            if sp is not None and _ist_seher(sp.card):
+                sp.start_destroy()
+                self.flying_cards.append(sp)
+                self.slots[i] = None
+        for si, sp in enumerate(self.storage_slots):
+            if sp is not None and _ist_seher(sp.card):
+                sp.start_destroy()
+                self.flying_cards.append(sp)
+                self.storage_slots[si] = None
+
     def polizei_block_reason(self, card):
-        """Grund, warum eine polizei_bedingung-Karte ('Polizeihauptmann bestechen')
-        gerade nicht nutzbar ist, oder None wenn nutzbar.
-        - 'keine_gefahr':     keine Verdacht-Gefahr aktiv (nichts zu bestechen)
-        - 'zu_viel_verdacht': Bei so viel Trubel kann ich nichts für sie tun
+        """Grund, warum eine polizei_bedingung-Karte („Trophäe für den
+        Kommissar") gerade nicht nutzbar ist, oder None wenn nutzbar.
+        - 'keine_gefahr': keine Razzia-Gefahr aktiv (nichts zu bestechen)
+
+        Die frühere zweite Sperre (Verdacht ≤ 25, „Bei so viel Trubel kann ich
+        nichts für sie tun") ist entfallen: sie nahm die Karte ausgerechnet
+        dann aus dem Spiel, wenn man sie am dringendsten brauchte.
         """
         if not getattr(card, 'polizei_bedingung', False):
             return None
         if self.danger_levels.get('verdacht', 0) == 0:
             return 'keine_gefahr'
-        if self.resources.get('verdacht', 0) > 25:
-            return 'zu_viel_verdacht'
         return None
 
     def ablenkung_blocked(self, card):
@@ -2591,9 +3554,13 @@ class GameState:
                 return sp.card
         return None
 
+    # Schwäche und Verletzung stehen hier BEWUSST NICHT mehr drin: sie sind
+    # seit dem Kaskaden-Ausbau keine Gefahren mit Stufen mehr, sondern
+    # Hinderniskarten. Gegen sie hilft der Wächter (bzw. der Rächer in Ketten),
+    # nicht der Spiegel.
     _SPIEGEL_RESOURCES = frozenset({
         'geld', 'vorrat', 'wissen', 'kontakt', 'kultist',
-        'reliquie', 'verdacht', 'schwäche', 'verletzung',
+        'reliquie', 'verdacht',
     })
 
     def _spiegel_intercept(self, res, direction):
@@ -2685,25 +3652,13 @@ class GameState:
         inputs = list(card.inputs)
         # Rabatt auf Edukte (außer Verdacht)
         has_rabatt_50 = getattr(card, 'rabatt_50', False)
-        has_rabatt_20 = (getattr(card, 'rabatt_20', False)
-                         or (card.card_type == CT_OPTION
-                             and self._ausnahmezustand_visible()))
+        has_rabatt_20 = getattr(card, 'rabatt_20', False)
         if has_rabatt_50:
             inputs = [(res, kfm_round(count * 0.5) if res != 'verdacht' else count, recyc)
                       for res, count, recyc in inputs]
         elif has_rabatt_20:
             inputs = [(res, kfm_round(count * 0.8) if res != 'verdacht' else count, recyc)
                       for res, count, recyc in inputs]
-        # Ausnahmezustand (Bürgerkrieg): Standard-Edukte werden recycelt – live als
-        # Recyc markieren, damit die Anzeige es zeigt (Commit nutzt dieselbe Liste).
-        if self._ausnahmezustand_visible():
-            inputs = [
-                (res, count, True)
-                if (not isinstance(res, tuple) and not recyc
-                    and res in AUSNAHMEZUSTAND_RECYC_RES)
-                else (res, count, recyc)
-                for res, count, recyc in inputs
-            ]
         # Wiederverwertung: alle Vorrat-Edukte werden recycelt (nicht verbraucht).
         if self._wiederverwertung_visible():
             inputs = [
@@ -2721,18 +3676,10 @@ class GameState:
             # Flip-Kauf: das Edukt der Karte ist jetzt ihr Ertrag.
             return self._swap_sides(card)[1]
         outputs = list(card.outputs)
-        if getattr(card, 'raeterepublik_dynamic', False):
-            # Kultisten-Beute nur, solange die Beschlagnahmung noch ein ∞-Ziel hat
-            # (mind. eine ∞-Ressource außer Verdacht). Sonst leeres Produkt – live.
-            res_target, _ = self._beschlagnahmung_target()
-            if res_target is None:
-                outputs = [(r, c, rec) for r, c, rec in outputs if r != 'kultist']
         if getattr(card, 'joshua_faehig', False) and self._joshua_visible():
             outputs.append(('kontakt', 3, False))
         has_rabatt_50 = getattr(card, 'rabatt_50', False)
-        has_rabatt_20 = (getattr(card, 'rabatt_20', False)
-                         or (card.card_type == CT_OPTION
-                             and self._ausnahmezustand_visible()))
+        has_rabatt_20 = getattr(card, 'rabatt_20', False)
         if has_rabatt_50:
             outputs = [(res, kfm_round(count * 0.5) if res == 'verdacht' else count, recyc)
                        for res, count, recyc in outputs]
@@ -2746,9 +3693,21 @@ class GameState:
             ]
         return outputs
 
-    def _apply_predigt(self):
-        if self.abreise_mode is not None:
-            return
+    def _apply_predigt(self, auto=False):
+        """+1 Kultist je Zugbestätigung, solange „…Also spreche ich" liegt.
+
+        Ohne Ausnahme: JEDER Zug zählt. `auto=True` (die automatischen
+        Zugbestätigungen einer Zug-Karte – zuege_N, Schwächeanfall …) predigt
+        genauso wie die eigene Bestätigung, eine „5 Züge"-Karte bringt also
+        fünf Kultisten statt einem. Vorher schwieg die Karte bei Autocommits,
+        obwohl sie sichtbar lag – das war für den Spieler nicht erkennbar.
+
+        Auch der Pack-Modus predigt (das war früher eine zweite, stumme
+        Ausnahme, und sie traf ausgerechnet „Der Einfall meines Lebens": die
+        Karte startet die Abreise bedingungslos, also riss sie mit ihrem eigenen
+        Zug die Predigt ab, während „Sie lauschen mir…" sichtbar liegen blieb).
+        Auf die Wertung wirkt das nicht – gezählt werden allein die eingepackten
+        Reliquien (abreise_score)."""
         if self._predigt_visible():
             self.resources['kultist'] = self.resources.get('kultist', 0) + 1
 
@@ -2760,49 +3719,26 @@ class GameState:
                          if e['kind'] == 'slot')
         sim_slots = [None if i in will_clear else self.slots[i]
                      for i in range(SLOT_COUNT)]
-        pushed_sprite = None
-        if self.draw_pile:
-            placeholder = object()
-            incoming = placeholder
-            for i in range(SLOT_COUNT):
-                cur = sim_slots[i]
-                if cur is None:
-                    sim_slots[i] = incoming
-                    incoming = None
-                    break
-                sim_slots[i] = incoming
-                incoming = cur
-            if incoming is not None and incoming is not placeholder:
-                pushed_sprite = incoming
-        else:
-            leftmost = next((i for i in range(SLOT_COUNT)
-                             if sim_slots[i] is not None), None)
-            if leftmost is None:
-                return False
-            incoming = sim_slots[leftmost]
-            sim_slots[leftmost] = None
-            for i in range(leftmost + 1, SLOT_COUNT):
-                cur = sim_slots[i]
-                if cur is None:
-                    incoming = None
-                    break
-                sim_slots[i] = incoming
-                incoming = cur
-            if incoming is not None:
-                pushed_sprite = incoming
-        if pushed_sprite is None:
+        # Fixplatzkarten überspringt das echte Förderband (s. _cascade_draw /
+        # _shift_left_to_right) – die Simulation muss das genauso tun, sonst
+        # warnt sie ständig vor einem Tod, der gar nicht eintritt. Dasselbe gilt
+        # für Schützer: die verankern sich beim Push, statt zu fallen, und
+        # schieben damit eine ANDERE Karte heraus (s. _push_verlierer).
+        idx = self._push_verlierer(sim_slots, bool(self.draw_pile))
+        if idx is None:
             return False
+        pushed_sprite = sim_slots[idx]
         card = getattr(pushed_sprite, 'card', None)
         if card is None:
             return False
         return (card.card_type == CT_DANGER
                 and getattr(card, 'tödlich', False))
 
-    def _execute_commit(self):
+    def _execute_commit(self, auto=False):
         """Wendet die Karten an; bei Produkt-Dual erst Wahl-Overlays, dann Finalize."""
-        # Predigt: solange "…Also spreche ich" sichtbar liegt und kein
-        # Pack-Modus aktiv ist, gibt jede Zug-Bestätigung +1 Kultist.
-        self._apply_predigt()
+        # Predigt: solange "…Also spreche ich" sichtbar liegt, gibt jede EIGENE
+        # Zug-Bestätigung +1 Kultist – auch im Pack-Modus.
+        self._apply_predigt(auto)
         # Knochenverwertung: nur den tatsächlichen Kultisten-VERBRAUCH dieser
         # Runde zählen (Produktion wird ignoriert). Es werden alle negativen
         # Kultisten-Posten summiert, nicht die Netto-Bilanz des Trades: -3 und +3
@@ -2825,37 +3761,168 @@ class GameState:
                         kultist_verbraucht += amt
 
         # Beim Klicken aufgelöste Dual-Zahlungen jetzt wirklich abziehen.
-        # Live-Effekte (Ausnahmezustand, Wiederverwertung) wirken erst HIER auf
-        # die tatsächlich gewählte Konstellation: was effective_inputs bei einem
-        # einfachen Edukt recyceln würde, wird auch beim Dual-Anteil recycelt.
-        ausnahme         = self._ausnahmezustand_visible()
+        # Live-Effekte (Wiederverwertung) wirken erst HIER auf die tatsächlich
+        # gewählte Konstellation: was effective_inputs bei einem einfachen
+        # Edukt recyceln würde, wird auch beim Dual-Anteil recycelt.
         wiederverwertung = self._wiederverwertung_visible()
         recyc_by_card = {}
         for entry in self.selection:
             card = entry.get('card')
             for res, amt in entry.get('dual_allocs', []):
-                if res == 'nichts':
-                    continue  # nichts = kostenlos, kein Abzug
+                if res in DUAL_PSEUDO_RES:
+                    continue  # nichts = kostenlos, Schwelle = nur vorausgesetzt
                 self.resources[res] = max(0, self.resources.get(res, 0) - amt)
-                recycelt = ((ausnahme and res in AUSNAHMEZUSTAND_RECYC_RES)
-                            or (wiederverwertung and res == 'vorrat'))
+                recycelt = (wiederverwertung and res == 'vorrat')
                 if recycelt and amt > 0 and card is not None:
                     for _ in range(amt):
                         recyc_by_card.setdefault(id(card), []).append(make_resource_card(res))
 
+        # Schergen des Unerbittlichen Rächers: JETZT zählen, solange die Auswahl
+        # noch vollständig dasteht und die Dual-Aufteilungen aufgelöst sind.
+        # Vorgerückt wird erst am Ende von _finalize_commit – zu diesem Zeitpunkt
+        # liegen die benutzten Karten noch in ihren Slots, und ein Platztausch
+        # würde sie mit dem Rächer verwechseln.
+        self._schergen_schritte = self._zaehle_schergen_schritte()
+
         self._gain_steps    = []
         self._folge_choices = []
-        for entry in self.selection:
-            rc = self._apply_slot_card(entry['card'])
-            if rc:
-                recyc_by_card.setdefault(id(entry['card']), []).extend(rc)
+        self._commit_recyc  = recyc_by_card
+        self._retired_any   = False
+        # Auren einfrieren, solange dieser Zug läuft (s. _flag_visible). Die
+        # Karten fliegen jetzt einzeln weg – ohne die Momentaufnahme bekäme die
+        # zuerst geklickte Karte eine Aura, die der zuletzt geklickten fehlt.
+        self._aura_snapshot = {
+            attr: self._flag_visible(attr)
+            for attr in ('joshua_aktiv', 'bunter_hund_aktiv',
+                         'wiederverwertung_aktiv')
+        }
+        # Die Karten der Reihe nach auflösen – bei mehr als einer Karte mit
+        # resolve_delay Abstand (s. _start_resolve_queue). Alles, was erst nach
+        # der letzten Karte passieren darf, steckt in _execute_commit_rest.
+        self._start_resolve_queue(
+            list(self.selection),
+            lambda: self._execute_commit_rest(kultist_verbraucht))
+
+    # ── Getaktete Auflösung: eine Karte nach der anderen ─────────────────────
+
+    def resolve_delay(self):
+        """Abstand zwischen zwei Karten eines Mehrkarten-Zuges (Sekunden),
+        auf die in config festgelegten Grenzen geklemmt."""
+        try:
+            v = float(settings.get('resolve_delay'))
+        except (TypeError, ValueError):
+            v = config.RESOLVE_DELAY_DEFAULT
+        return max(config.RESOLVE_DELAY_MIN, min(config.RESOLVE_DELAY_MAX, v))
+
+    def resolve_active(self):
+        """True, solange dieser Commit noch Karten abarbeitet.
+
+        Auch dann noch True, wenn die Warteschlange leer ist, die letzte Karte
+        aber noch in einem ihrer Overlays hängt – `_resolve_finish` ist gesetzt,
+        bis wirklich alles durch ist."""
+        return self._resolve_finish is not None or bool(self._resolve_queue)
+
+    def _start_resolve_queue(self, entries, finish):
+        """Arbeitet die Auswahl-Einträge der Reihe nach ab und ruft danach
+        `finish`.
+
+        Die ERSTE Karte läuft sofort – ein Einkartenzug bleibt damit exakt so
+        synchron, wie er es immer war (commit_turn darf True zurückgeben, ohne
+        dass irgendwo eine halbe Runde offen hängt). Erst ab der zweiten Karte
+        tickt der Takt."""
+        self._resolve_queue  = list(entries)
+        self._resolve_finish = finish
+        self._resolve_timer  = self.resolve_delay()
+        if self._resolve_queue:
+            self._resolve_step()
+        else:
+            self._finish_resolve_queue()
+
+    def _resolve_step(self):
+        """Eine Auswahl-Position vollständig abarbeiten: Karte wirken lassen,
+        IHRE Wahl-Overlays zeigen und danach die Karte selbst wegräumen.
+
+        Die Overlays gehören mit in den Schritt – sonst wären die Produktwahlen
+        aller Karten eine anonyme Kette am Ende des Zuges, und man wüsste bei
+        keiner mehr, zu welcher Karte sie gehört."""
+        entry = self._resolve_queue.pop(0)
+        card  = entry.get('card')
+        rc = self._apply_slot_card(card) if card is not None else []
+        if rc:
+            self._commit_recyc.setdefault(id(card), []).extend(rc)
+
+        gains  = self._gain_steps
+        folges = self._folge_choices
+        self._gain_steps    = []
+        self._folge_choices = []
+
+        def _fertig():
+            self._retire_entry(entry)
+            self._resolve_timer = self.resolve_delay()
+            if not self._resolve_queue:
+                self._finish_resolve_queue()
+
+        def _nach_dual():
+            if folges:
+                self._start_folge_queue(folges, _fertig)
+            else:
+                _fertig()
+
+        if gains:
+            self._start_dual_queue(gains, _nach_dual)
+        else:
+            _nach_dual()
+
+    def _retire_entry(self, entry):
+        """Die Karte dieses Eintrags wegräumen – aber nur, wenn sie in diesem
+        Zug nicht noch einmal drankommt. Eine scalable Karte steht mit jeder
+        Aktivierung einzeln in der Auswahl; sie darf erst nach der letzten
+        fliegen."""
+        kind, idx = entry.get('kind'), entry.get('idx')
+        if kind is None or idx is None:
+            return
+        if any(e.get('kind') == kind and e.get('idx') == idx
+               for e in self._resolve_queue):
+            return
+        if self._retire_used_card(kind, idx):
+            self._retired_any = True
+
+    def _finish_resolve_queue(self):
+        finish = self._resolve_finish
+        self._resolve_finish = None
+        self._resolve_queue  = []
+        if finish is not None:
+            finish()
+
+    def _tick_resolve(self, dt):
+        if not self._resolve_queue:
+            return
+        if self._awaiting_player_input():
+            return          # Quittier-/Wahl-Overlay offen – die Uhr steht
+        if self.game_over or self.game_won:
+            # Kein Takt mehr über einem beendeten Spiel: den Rest in einem
+            # Rutsch abarbeiten, damit _finalize_commit nicht offen hängt.
+            while self._resolve_queue and not self._awaiting_player_input():
+                self._resolve_step()
+            return
+        self._resolve_timer -= dt
+        if self._resolve_timer > 0.0:
+            return
+        self._resolve_step()
+
+    def _execute_commit_rest(self, kultist_verbraucht):
+        """Alles, was erst NACH der letzten aufgelösten Karte gelten darf.
+
+        Die Wahl-Overlays der einzelnen Karten sind hier längst durch (sie
+        laufen in _resolve_step mit ihrer Karte). Übrig bleiben nur die
+        Kombi-Gruppen: die gehören keiner einzelnen Karte, sondern erst der
+        vollständigen Auswahl."""
         # Vollständig ausgewählte Kombi-Gruppen: Kind EINMAL spawnen (die
         # Mitglieder selbst werden über den normalen Benutzt-Pfad verschlungen).
         for gid in self._complete_kombi_groups():
             grp = KOMBI_GROUPS[gid]
             for fentry in grp['folgekarten']:
                 self._dispatch_folgekarte_entry(fentry, source_card=None)
-        self._commit_recyc = recyc_by_card
 
         # Knochenverwertung: den gezählten Kultisten-Verbrauch als Rabatt buchen
         if kultist_verbraucht > 0:
@@ -2878,141 +3945,145 @@ class GameState:
             return
         _after_dual()
 
-    def _finalize_commit(self):
-        """Abschluss-Animationen, Ablage, Zugwechsel, Nachziehen."""
-        recyc_by_card = self._commit_recyc
-        used_indices = sorted(set(
-            e['idx'] for e in self.selection if e['kind'] == 'slot'
-        ))
-        for i in used_indices:
-            sp = self.slots[i]
-            if sp is None:
+    def _zaehle_schergen_schritte(self):
+        """Wie viele Schritte der Unerbittliche Rächer durch diesen Commit macht.
+
+        „Meine Schergen werden ihn aufspüren": ein Schritt je benutztem Rächer
+        der Götter (es können mehrere in einem Zug sein) und ein Schritt je
+        Reliquie in einem Edukt einer benutzten Karte. Bei Doppelressourcen
+        zählt die KONKRETE Wahl des Spielers (dual_allocs) – ein mit Kultisten
+        bezahlter Rächer kostet also keine Reliquienschritte, wohl aber den
+        einen Schritt für den Rächer selbst.
+
+        Liegt kein Unerbittlicher im Spiel (alle Charaktere außer dem Gefallenen
+        Engel), wird gar nicht erst gezählt."""
+        if self._unerbittlicher()[1] is None:
+            return 0
+        schritte = 0
+        for entry in self.selection:
+            card = entry.get('card')
+            if card is None:
                 continue
-            card = sp.card
-            rc   = recyc_by_card.pop(id(card), [])
+            if getattr(card, 'is_raecher', False) and not getattr(card, 'unerbittlich', False):
+                schritte += 1
+            for res, cnt, _recyc in self.effective_inputs(card):
+                if res == 'reliquie':
+                    schritte += cnt
+            for res, amt in entry.get('dual_allocs', []):
+                if res == 'reliquie':
+                    schritte += amt
+        return schritte
 
-            # Inplace-Verwandlung (WirdZu): die neue Identität bleibt frisch
-            # nutzbar im Slot liegen (z.B. Wächter, Lass die Ketten los) statt
-            # zur Ablage zu fliegen.
-            if getattr(card, '_just_transformed', False):
-                card._just_transformed = False
-                card.used_this_round   = False
-                self.discard_pile.extend(rc)
-                continue
+    def _retire_used_card(self, kind, idx):
+        """Räumt EINE benutzte Karte weg: entweder bleibt sie liegen (Rest-Uses,
+        Inplace-Verwandlung) oder sie fliegt zur Ablage.
 
-            if getattr(card, 'divine_option', False):
-                next_level = min(card.level + 1, 5)
-                self.god_levels[card.god] = next_level
-                if card.level < 5:
-                    next_card = make_divine_option_card(card.god, next_level)
-                    self.discard_pile.append(next_card)
-                else:
-                    pass
-                # Wie Operationen/Rituale: zur Ablage fliegen und schon im Flug
-                # shattern. Die neue Gottesoption (next_card) liegt bereits oben
-                # auf der Ablage und erscheint so unter der zersplitternden Karte.
-                # recyc-Ressourcen werden bei Ankunft nachgereicht.
-                sp.move_to(DISC_X, DISC_Y, duration=ANIM_TO_DISC)
-                sp.flight_vx = (sp.target_x - sp.start_x) / ANIM_TO_DISC
-                sp.flight_vy = (sp.target_y - sp.start_y) / ANIM_TO_DISC
-                sp.recyc_resources = rc
-                sp.start_destroy()
-                sp.pending_arrive_destroyed = True
-                self.flying_cards.append(sp)
-                self.slots[i] = None
-                continue
+        Aus _finalize_commit herausgelöst, damit das getaktete Auflösen die
+        Karte SOFORT wegfliegen lassen kann, statt bis zum Ende des Zuges zu
+        warten. Vorher liefen erst alle Effekte und danach flogen alle Karten
+        gemeinsam los – man sah die Ressourcenzähler ticken, aber nicht, welche
+        Karte dahintersteckte.
 
-            if (card.card_type == CT_OPTION and getattr(card, 'scalable', False)):
-                if card.uses > 0:
-                    # k > 0: noch Aktivierungen übrig – Karte bleibt im Slot
-                    card.used_this_round = False
-                    self.discard_pile.extend(rc)
-                    continue
-                # k == 0: vollständig genutzt → fällt durch zur Ablage-Logik
+        Gibt True zurück, wenn die Karte ihren Platz verlassen hat."""
+        sp = self.slots[idx] if kind == 'slot' else self.storage_slots[idx]
+        if sp is None:
+            return False
+        card = sp.card
+        rc   = self._commit_recyc.pop(id(card), [])
 
-            if (card.card_type == CT_OPTION and card.uses > 1
-                    and not getattr(card, 'scalable', False)):
-                # Mehrfach-Uses: Karte bleibt im Slot, Uses wird dekrementiert.
-                # Beim Herausschieben via _push_off geht sie auf Ablage (weil
-                # used_this_round=True), nicht auf Unbenutzt.
-                card.uses -= 1
-                card.used_this_round = True
-                self.discard_pile.extend(rc)
-                continue
+        def _bleibt(used):
+            card.used_this_round = used
+            self.discard_pile.extend(rc)
+            return False
 
-            orig_uses = getattr(card, 'original_uses', 1)
-            if card.card_type == CT_DANGER and orig_uses > 1:
-                # Gefahrenkarte mit mehreren Uses (z.B. Schwäche): bleibt im Slot
-                # solange uses > 1. Bei letzter Nutzung (uses=1) wird sie besiegt:
-                # Danger-Level auf 0 zurücksetzen, Karte geht auf Ablage.
-                # Kein Upgrade – nur wenn sie ungenutzt herausgeschoben wird.
-                card.uses -= 1
-                card.used_this_round = True
-                if card.uses > 0:
-                    self.discard_pile.extend(rc)
-                    continue
-                # uses == 0: Gefahr besiegt
-                if card.danger_for in self.danger_levels:
-                    self.danger_levels[card.danger_for] = 0
-                card.uses = orig_uses  # für eventuelle Wiederverwendung zurücksetzen
-                # fällt durch → card.used_this_round schon True, geht auf Ablage
+        # Inplace-Verwandlung (WirdZu): die neue Identität bleibt frisch
+        # nutzbar im Slot liegen (z.B. Wächter, Lass die Ketten los) statt
+        # zur Ablage zu fliegen.
+        if getattr(card, '_just_transformed', False):
+            card._just_transformed = False
+            return _bleibt(False)
 
-            card.used_this_round = True
+        if kind == 'slot' and getattr(card, 'divine_option', False):
+            next_level = min(card.level + 1, 5)
+            self.god_levels[card.god] = next_level
+            if card.level < 5:
+                self.discard_pile.append(
+                    make_divine_option_card(card.god, next_level))
+            # Wie Operationen/Rituale: zur Ablage fliegen und schon im Flug
+            # shattern. Die neue Gottesoption liegt bereits oben auf der Ablage
+            # und erscheint so unter der zersplitternden Karte. recyc-Ressourcen
+            # werden bei Ankunft nachgereicht.
             sp.move_to(DISC_X, DISC_Y, duration=ANIM_TO_DISC)
-            sp.discard_on_arrive = card.card_type in (CT_OPTION, CT_DANGER)
+            sp.flight_vx = (sp.target_x - sp.start_x) / ANIM_TO_DISC
+            sp.flight_vy = (sp.target_y - sp.start_y) / ANIM_TO_DISC
             sp.recyc_resources = rc
-            self._maybe_early_shatter(sp)
+            sp.start_destroy()
+            sp.pending_arrive_destroyed = True
             self.flying_cards.append(sp)
-            self.slots[i] = None
+            self.slots[idx] = None
+            return True
 
-        # Storage-Slot-Selektionen abarbeiten
-        storage_used = sorted(set(
-            e['idx'] for e in self.selection if e['kind'] == 'storage'
-        ))
-        for si in storage_used:
-            sp = self.storage_slots[si]
-            if sp is None:
-                continue
-            card = sp.card
-            rc   = recyc_by_card.pop(id(card), [])
-            if getattr(card, '_just_transformed', False):
-                card._just_transformed = False
-                card.used_this_round   = False
-                self.discard_pile.extend(rc)
-                continue
-            if (card.card_type == CT_OPTION and getattr(card, 'scalable', False)):
-                if card.uses > 0:
-                    card.used_this_round = False
-                    self.discard_pile.extend(rc)
-                    continue
+        if card.card_type == CT_OPTION and getattr(card, 'scalable', False):
+            if card.uses > 0:
+                return _bleibt(False)   # k > 0: noch Aktivierungen übrig
+            # k == 0: vollständig genutzt → fällt durch zur Ablage-Logik
 
-            if (card.card_type == CT_OPTION and card.uses > 1
-                    and not getattr(card, 'scalable', False)):
-                card.uses -= 1
-                card.used_this_round = True
-                self.discard_pile.extend(rc)
-                continue
-            _orig_uses_s = getattr(card, 'original_uses', 1)
-            if card.card_type == CT_DANGER and _orig_uses_s > 1:
-                card.uses -= 1
-                card.used_this_round = True
-                if card.uses > 0:
-                    self.discard_pile.extend(rc)
-                    continue
-                if card.danger_for in self.danger_levels:
-                    self.danger_levels[card.danger_for] = 0
-                card.uses = _orig_uses_s
+        if (card.card_type == CT_OPTION and card.uses > 1
+                and not getattr(card, 'scalable', False)):
+            # Mehrfach-Uses: Karte bleibt im Slot, Uses wird dekrementiert.
+            # Beim Herausschieben via _push_off geht sie auf Ablage (weil
+            # used_this_round=True), nicht auf Unbenutzt.
+            card.uses -= 1
+            return _bleibt(True)
+
+        orig_uses = getattr(card, 'original_uses', 1)
+        if card.card_type == CT_DANGER and orig_uses > 1:
+            # Gefahrenkarte mit mehreren Uses (z.B. Schwäche): bleibt im Slot
+            # solange uses > 1. Bei letzter Nutzung (uses=1) wird sie besiegt:
+            # Danger-Level auf 0 zurücksetzen, Karte geht auf Ablage.
+            # Kein Upgrade – nur wenn sie ungenutzt herausgeschoben wird.
+            card.uses -= 1
+            if card.uses > 0:
+                return _bleibt(True)
             card.used_this_round = True
-            sp.move_to(DISC_X, DISC_Y, duration=ANIM_TO_DISC)
-            sp.discard_on_arrive = card.card_type in (CT_OPTION, CT_DANGER)
-            sp.recyc_resources   = rc
-            self._maybe_early_shatter(sp)
-            self.flying_cards.append(sp)
-            self.storage_slots[si] = None
+            if card.danger_for in self.danger_levels:
+                self.danger_levels[card.danger_for] = 0
+            card.uses = orig_uses   # für eventuelle Wiederverwendung zurücksetzen
+            # fällt durch → geht auf Ablage
+
+        # Auskurierte Wunde kehrt in ihr Deck zurück (Pool), damit sie später
+        # wieder gezogen werden kann. Nur DIESE eine Karte – es gibt keine
+        # Kaskade mehr, die mit aufgeräumt würde.
+        if kind == 'slot' and getattr(card, 'ist_wunde', False):
+            self.wunden_pool.append(getattr(card, 'fixplatz_slot', 1))
+            self.wunden_pool.sort()
+
+        card.used_this_round = True
+        sp.move_to(DISC_X, DISC_Y, duration=ANIM_TO_DISC)
+        sp.discard_on_arrive = card.card_type in (CT_OPTION, CT_DANGER)
+        sp.recyc_resources   = rc
+        self._maybe_early_shatter(sp)
+        self.flying_cards.append(sp)
+        if kind == 'slot':
+            self.slots[idx] = None
+        else:
+            self.storage_slots[idx] = None
             self._storage_last_action = None
+        return True
+
+    def _finalize_commit(self):
+        """Abschluss des Zuges: Zugwechsel, Nachziehen, Rächerschritte.
+
+        Die benutzten Karten sind hier bereits weg – sie werden einzeln beim
+        getakteten Auflösen weggeräumt (_retire_used_card)."""
+        recyc_by_card = self._commit_recyc
+        used_indices  = self._retired_any
 
         for leftover in recyc_by_card.values():
             self.discard_pile.extend(leftover)
+        self._commit_recyc  = {}
+        self._retired_any   = False
+        self._aura_snapshot = None      # Auren wieder live ablesen
 
         self.selection = []
         # Flip-Markierungen gelten nur für den Zug, in dem umgedreht wurde –
@@ -3025,6 +4096,12 @@ class GameState:
             self._cascade_draw(delay=delay)
         else:
             self._shift_left_to_right(delay=delay)
+
+        # Erst jetzt, wo die benutzten Karten ihre Slots verlassen haben und
+        # nachgezogen ist, rückt der Unerbittliche vor (s. _zaehle_schergen_schritte).
+        if getattr(self, '_schergen_schritte', 0):
+            self._unerbittlicher_schritt(self._schergen_schritte)
+        self._schergen_schritte = 0
 
         if all(s is None for s in self.slots) and not self.draw_pile and not self.flying_cards:
             self.reshuffle_with_consumption()
@@ -3040,9 +4117,34 @@ class GameState:
             for sp in self.slots
         )
 
+    def _nachziehstapel_offen(self):
+        """True, solange der Schließer noch IM Nachziehstapel liegt.
+
+        Die EINZIGE Bedingung dafür, dass etwas oben auf den Nachziehstapel
+        gelegt werden darf. Sobald der Schließer den Stapel verlassen hat – er
+        liegt in einem Slot, fliegt zur Ablage oder der Reshuffle läuft schon –
+        ist der Umlauf zu Ende, und was jetzt noch oben aufgelegt würde, käme
+        NACH dem Schließer herein.
+
+        Genau so entkam bisher der Zorn der Reliquiengefahr: sie legt ihre
+        Rächer direkt in den Nachziehstapel und prüfte gar nichts. Der frühere
+        Test `_schließer_visible()` (Schließer liegt in einem Slot) hätte sie
+        auch nicht gefasst, sobald der Schließer schon unterwegs zur Ablage
+        war."""
+        return any(getattr(c, 'schließer', False) for c in self.draw_pile)
+
+    def _lege_oben_auf_nachziehstapel(self, card):
+        """Legt `card` oben auf den Nachziehstapel – oder auf die Ablage, wenn
+        der Umlauf bereits geschlossen ist (s. _nachziehstapel_offen).
+        EINZIGE Stelle, an der Spielmechaniken den Stapel von oben füttern."""
+        if self._nachziehstapel_offen():
+            self.draw_pile.insert(0, card)
+        else:
+            self.discard_pile.append(card)
+
     def _place_folgekarte(self, card_key, ziel):
         """Legt eine einzelne Folgekarte an ihr Ziel ('ablage' | 'nachzieh').
-        Solange der Schließer sichtbar ist, geht 'nachzieh' oben auf die Ablage.
+        Ist der Umlauf schon geschlossen, geht 'nachzieh' oben auf die Ablage.
         Fixplatz-Karten werden direkt auf den vorgesehenen Speicherslot platziert."""
         card = make_insert_card(card_key)
         if getattr(card, 'fixplatz_speicher_1', False):
@@ -3051,34 +4153,37 @@ class GameState:
         if getattr(card, 'fixplatz_speicher_2', False):
             self._place_on_storage_2(card)
             return
-        if ziel in ('nachzieh', 'nachziehstapel') and not self._schließer_visible():
-            self.draw_pile.insert(0, card)
-        else:  # 'ablage' oder Schließer aktiv
+        if ziel in ('nachzieh', 'nachziehstapel'):
+            self._lege_oben_auf_nachziehstapel(card)
+        else:
             self.discard_pile.append(card)
-            if ziel in ('nachzieh', 'nachziehstapel'):
-                pass
-            else:
-                pass
+
+    def _place_on_storage(self, idx, card):
+        """Legt eine Fixplatz-Karte auf Speicherslot `idx`. Eine dort liegende
+        gewöhnliche Karte wird per _push_off zur Ablage geschoben.
+
+        Liegt dort schon eine ANDERE Fixplatz-Karte, bleibt die liegen und die
+        neue geht auf die Ablage: Fixplatzkarten verdrängen einander nie – dieselbe
+        Regel wie bei den Slots (s. _slot_fixplatz_frei). Betrifft in der Praxis
+        nur ein zweites „Der Blutmond hält an" aus einem wiederholten Ritual."""
+        existing = self.storage_slots[idx]
+        if existing is not None:
+            if getattr(existing.card, 'fixplatz_speicher_1', False) or \
+               getattr(existing.card, 'fixplatz_speicher_2', False):
+                self.discard_pile.append(card)
+                return
+            self.storage_slots[idx] = None
+            self._push_off(existing)
+        self.storage_slots[idx] = CardSprite(card, STORE_X[idx], STORE_Y,
+                                             face_down=False)
 
     def _place_on_storage_1(self, card):
-        """Legt eine Fixplatz-Karte auf Speicher 1 (Index 0). Eventuell
-        bereits dort liegende Karte wird per _push_off zur Ablage geschoben."""
-        existing = self.storage_slots[0]
-        if existing is not None:
-            self.storage_slots[0] = None
-            self._push_off(existing)
-        sp = CardSprite(card, STORE_X[0], STORE_Y, face_down=False)
-        self.storage_slots[0] = sp
+        """Legt eine Fixplatz-Karte auf Speicher 1 (Index 0)."""
+        self._place_on_storage(0, card)
 
     def _place_on_storage_2(self, card):
-        """Legt eine Fixplatz-Karte auf Speicher 2 (Index 1). Eine eventuell
-        bereits dort liegende Karte wird per _push_off zur Ablage geschoben."""
-        existing = self.storage_slots[1]
-        if existing is not None:
-            self.storage_slots[1] = None
-            self._push_off(existing)
-        sp = CardSprite(card, STORE_X[1], STORE_Y, face_down=False)
-        self.storage_slots[1] = sp
+        """Legt eine Fixplatz-Karte auf Speicher 2 (Index 1)."""
+        self._place_on_storage(1, card)
 
     def _remove_card_from_play(self, card_key):
         """Sucht alle Vorkommen einer benannten Karte im gesamten Deck und
@@ -3163,11 +4268,32 @@ class GameState:
 
         return False
 
+    def _mische_buergerkrieg_pool_ein(self, n):
+        """Mischt n mal zufällig eine Karte aus BUERGERKRIEG_POOL (mit
+        Zurücklegen, also Wiederholungen möglich) an eine zufällige Position
+        in den Nachziehstapel – für "Der Bürgerkrieg dauert an". Der Pool
+        enthält die vier Übeltäter UND die Beutekarte 'unheilige_gueter';
+        ob eine Ziehung Bedrohung oder Fund ist, entscheidet der Zufall."""
+        from carddata import BUERGERKRIEG_POOL
+        # Ist der Umlauf schon geschlossen (der Schließer hat den Stapel
+        # verlassen), gehen sie auf die Ablage: von dort mischt sie der gleich
+        # folgende Reshuffle ein. „Einmischen" bleibt Einmischen – nur nicht
+        # mehr in einen Stapel, der eigentlich zu ist.
+        offen = self._nachziehstapel_offen()
+        for _ in range(n):
+            card = make_insert_card(random.choice(BUERGERKRIEG_POOL))
+            if offen:
+                self.draw_pile.insert(random.randint(0, len(self.draw_pile)), card)
+            else:
+                self.discard_pile.append(card)
+
     def _dispatch_folgekarte_entry(self, entry, source_card=None):
         """Verarbeitet einen einzelnen folgekarten-Eintrag.
 
         Formen:
           ('wahl', [keys], ziel)      – Auswahl-Overlay (Spieler wählt 1)
+          ('wahl_wird_zu', [keys])    – Auswahl-Overlay; das Gewählte ersetzt
+                                        source_card in-place (kein Abwurf)
           ('legen_n', key, n, ziel)   – legt n Exemplare (kompakte Variante)
           ('entfernt', key)           – sucht und entfernt benannte Karte
           ('wird_zu',  key)           – verwandelt source_card in andere Karte
@@ -3181,6 +4307,10 @@ class GameState:
             _, keys, ziel = entry
             self._folge_choices.append(
                 {'keys': list(keys), 'ziel': ziel, 'card': source_card})
+        elif tag == 'wahl_wird_zu' and len(entry) == 2:
+            _, keys = entry
+            self._folge_choices.append(
+                {'keys': list(keys), 'ziel': 'wird_zu', 'card': source_card})
         elif tag == 'legen_n' and len(entry) == 4:
             _, folge_key, n, ziel = entry
             for _ in range(n):
@@ -3203,13 +4333,18 @@ class GameState:
             self._place_folgekarte(folge_key, ziel)
 
     def _transform_card_inplace(self, card, new_key):
-        """Verwandelt eine Karten-Instanz in eine andere (laut INSERT_CARD_DATA).
+        """Verwandelt eine Karten-Instanz in eine andere (laut INSERT_CARD_DATA
+        oder SPECIAL_CARD_DATA – Charakterkarten wie „Mein Pulver" stehen dort).
         Mutiert die Instanz, damit Sprites, Stapel-Verweise usw. erhalten bleiben."""
-        new_card = make_insert_card(new_key)
+        new_card = (make_insert_card(new_key) if new_key in INSERT_CARD_DATA
+                    else make_special_card(new_key))
         # Kern-Attribute übernehmen
         card.name        = new_card.name
         card.card_type   = new_card.card_type
         card.inputs      = list(new_card.inputs)
+        # Voraussetzungen gehören zur Identität der Karte und müssen mitwandern –
+        # sonst behielte die verwandelte Karte die Schwelle ihrer alten Identität.
+        card.requirements = list(getattr(new_card, 'requirements', []))
         card.outputs     = list(new_card.outputs)
         card.extra       = new_card.extra
         card.uses        = new_card.uses
@@ -3218,12 +4353,26 @@ class GameState:
         card.folgekarten = list(new_card.folgekarten)
         card.danger_mods = list(new_card.danger_mods)
         card.display_tags = dict(new_card.display_tags)
+        # Weitere identitätsbestimmende Felder, die NICHT über SIMPLE_FLAG_ATTRS
+        # laufen (eigene Attribute, keine reinen Set-Flags) – müssen genauso
+        # explizit mitgezogen werden wie 'requirements' oben, sonst behält die
+        # verwandelte Karte die alten Werte (oder 0/None/leer, wenn die alte
+        # Identität das Feld nie gesetzt hatte).
+        card.schwarze_wunden       = getattr(new_card, 'schwarze_wunden', 0)
+        card.ungenutzt_danger_mods = list(getattr(new_card, 'ungenutzt_danger_mods', []))
+        card.ungenutzt_folgekarten = list(getattr(new_card, 'ungenutzt_folgekarten', []))
+        _neue_leiter = getattr(new_card, 'slot_schwellen', None)
+        card.slot_schwellen = list(_neue_leiter) if _neue_leiter else None
         # Abgeleitete Flag-Attribute neu rechnen: ALLE einfachen Flags aus der
         # neuen Identität übernehmen. (Eine fest verdrahtete Teilliste driftete
         # früher aus SIMPLE_FLAG_ATTRS heraus – z.B. fehlten keine_gnade und
         # alles_zu_seiner_zeit, sodass Morgengrauen keine Raserei nachlud.)
         for attr in SIMPLE_FLAG_ATTRS:
             setattr(card, attr, getattr(new_card, attr, False))
+        # zuege/push_extra sind parametrisch (zuege_N), stehen also NICHT in
+        # SIMPLE_FLAG_ATTRS und müssen aus den neuen Flags nachgerechnet werden –
+        # sonst behielte der frisch gewählte Beruf die Zugzahl der Jobkarte (0).
+        card.derive_zuege()
         card.effekt_bei_ablage = getattr(new_card, 'effekt_bei_ablage', False)
         card.disposition = getattr(new_card, 'disposition', DISP_KEEP)
         card.gegenkarte_key = getattr(new_card, 'gegenkarte_key', None)
@@ -3234,16 +4383,14 @@ class GameState:
         # „Ein Ritual vorbereiten") würde das bereits fertige Ergebnis per
         # _remove_ritual_gruppe mitlöschen, auch aus dem Speicherslot.
         card.ritual_gruppe = getattr(new_card, 'ritual_gruppe', None)
+        # Ausgänge und Effektzeilen neu ableiten: sie hängen an folgekarten,
+        # disposition und den Flags, die gerade alle ausgetauscht wurden. Ohne
+        # das trüge die verwandelte Karte weiter die Symbole und Effektzeilen
+        # ihrer alten Identität – der frisch gewählte Beruf behielte z.B. das
+        # „—" (wird ersetzt) der Jobkarte.
+        card.refresh_ausgaenge()
         # Karten-spezifische Erzeugungs-Effekte (z.B. Morgengrauen → Raserei laden)
         self._fire_card_creation_effects(card)
-
-    def _ausnahmezustand_visible(self):
-        """True wenn eine sichtbare (nicht verdeckte) Karte mit ausnahmezustand-Flag im Slot liegt."""
-        return any(
-            sp is not None and not sp.face_down
-            and getattr(sp.card, 'ausnahmezustand', False)
-            for sp in self.slots
-        )
 
     def _militaer_uebernimmt_present(self):
         """True wenn eine Karte mit dem militaer_uebernimmt-Flag irgendwo im Spiel
@@ -3292,8 +4439,13 @@ class GameState:
     def _fire_card_creation_effects(self, card):
         """Effekte, die bei der Erzeugung/Verwandlung einer Karte ausgelöst werden."""
         if getattr(card, 'keine_gnade', False):
+            # Morgengrauen entsteht direkt vor dem Mischen (_fire_schließer_discard
+            # → _begin_schließer_reshuffle), „zum Zeitpunkt des Reshuffles" ist
+            # also genau hier. Die Karten gehen auf die Ablage und werden vom
+            # Reshuffle regulär im ganzen Nachziehstapel verteilt.
             hunger_lvl = self.danger_levels.get('vorrat', 0)
-            n_raserei  = hunger_lvl + 5
+            kultisten  = max(0, self.resources.get('kultist', 0))
+            n_raserei  = RASEREI_BASIS + hunger_lvl + kultisten
             for _ in range(n_raserei):
                 raserei = make_insert_card('raserei')
                 self.discard_pile.append(raserei)
@@ -3323,6 +4475,16 @@ class GameState:
         ziel = self.pending_folge_choice['ziel']
         if 0 <= idx < len(keys):
             chosen = keys[idx]
+            src    = self.pending_folge_choice.get('card')
+            # ziel='wird_zu': die gewählte Karte wird nicht platziert, sie
+            # ERSETZT die Quellkarte an Ort und Stelle (Jobkarte → Beruf).
+            if ziel == 'wird_zu':
+                self.pending_folge_choice = None
+                if src is not None:
+                    self._transform_card_inplace(src, chosen)
+                    src._just_transformed = True
+                self._process_next_folge_choice()
+                return
             self.pending_folge_choice = None
             self._place_folgekarte(chosen, ziel)
             # Freundschaft-Wahl: die anderen 3 nicht gewählten Freundschaften
@@ -3405,9 +4567,9 @@ class GameState:
             if verdacht_gain > 0:
                 self.resources['verdacht'] = self.resources.get('verdacht', 0) + verdacht_gain
 
-        # Raserei: dynamisches Produkt = 5 × Anzahl gewählter Kultisten im Edukt.
-        # Dual-Zahlung wurde bereits im Overlay abgezogen (dual_allocs); wir
-        # entnehmen daraus die Kultisten-Zahl, geben 5×N Verdacht.
+        # Raserei: dynamisches Produkt = RASEREI_VERDACHT_JE_KULTIST × Anzahl
+        # gewählter Kultisten im Edukt. Dual-Zahlung wurde bereits im Overlay
+        # abgezogen (dual_allocs); wir entnehmen daraus die Kultisten-Zahl.
         if getattr(card, 'raserei_dynamic', False):
             chosen_kultisten = 0
             for entry in self.selection:
@@ -3416,13 +4578,13 @@ class GameState:
                 for res, amt in entry.get('dual_allocs', []):
                     if res == 'kultist':
                         chosen_kultisten += amt
-            verdacht_gain = chosen_kultisten * 5
+            verdacht_gain = chosen_kultisten * RASEREI_VERDACHT_JE_KULTIST
             if verdacht_gain > 0:
                 self.resources['verdacht'] = self.resources.get('verdacht', 0) + verdacht_gain
             # einmalig greift; keine Folgekarten, keine danger_mods.
             return recyc_cards
 
-        # Ausnahmezustand-Recycling steckt bereits in effective_inputs (recyc=True);
+        # Wiederverwertung-Recycling steckt bereits in effective_inputs (recyc=True);
         # hier genügt der normale recov-Pfad.
         for res, count, recov in self.effective_inputs(card):
             if isinstance(res, tuple):
@@ -3487,7 +4649,7 @@ class GameState:
             # der Tausch passiert nur bei der Auswertung (s. _flip_buy_resolve).
             self.pending_card_target = {'mode': 'flip_buy'}
         elif card.extra == 'startet_abreise':
-            # Lebenswerk: löst die Abreise bedingungslos aus – can_start_abreise()
+            # Der Einfall meines Lebens: löst die Abreise bedingungslos aus – can_start_abreise()
             # wird bewusst NICHT geprüft, sonst könnte ausgerechnet der Zustand
             # nach der teuersten Karte des Spiels das Packen verhindern.
             if self.abreise_mode is None:
@@ -3496,11 +4658,14 @@ class GameState:
                 self.abreise_score = 0
                 self.abreise_fail  = None
 
-        elif card.extra == 'wissen_floor_20':
+        elif str(card.extra or '').startswith('wissen_floor_'):
+            # Die Höhe steht im extra-Namen (wissen_floor_N) – eine Quelle für
+            # Wirkung und Anzeige, s. cards.wissen_floor_wert.
+            floor = wissen_floor_wert(card.extra)
             old_w = self.resources.get('wissen', 0)
-            new_w = max(old_w, 20)
-            if new_w > old_w:
-                self.resources['wissen'] = new_w
+            if floor > old_w:
+                self.resources['wissen'] = floor
+                self.trigger_slot_flips()
         elif card.extra == 'lass_die_ketten_los':
             # Ersetze alle sichtbaren (nicht wiederkehrenden) Rächer der Götter
             # inplace durch Rächer in Ketten. Wiederkehrende Rächer ("Unerbittlicher
@@ -3524,7 +4689,7 @@ class GameState:
                 pass
         elif card.extra == 'bringe_raecher_zu_fall':
             for _ in range(2):
-                raecher = make_raecher_card(1)
+                raecher = make_raecher_card()
                 self.discard_pile.append(raecher)
         elif card.extra == 'lange_hand_schwur':
             self.lange_hand_mode = True
@@ -3539,16 +4704,26 @@ class GameState:
             if getattr(card, 'is_raecher', False):
                 pass  # Rächer sind selbst die Strafe; danger_levels bleibt unverändert
             elif getattr(card, 'mond_danger', False):
-                # Mond abgewendet: Umlaufbahn wiederhergestellt → Level zurücksetzen
-                self.danger_levels['mond'] = 0
-                # folgekarten entfernt 'Der Blutmond hält an' (via 'entfernt'-Eintrag)
+                # Unerreichbar: die Mond-Gefahr ist auf JEDER Stufe passiv und
+                # damit nie „genutzt". Der Blutmond endet allein über die
+                # Zerstörung des Mond-Schützers (_on_mond_schützer_zerstört) –
+                # es soll genau EINE Stelle geben, die danger_levels['mond']
+                # zurücksetzt und „Der Blutmond hält an" wegräumt.
+                pass
             else:
                 if danger_for == 'reliquie':
-                    # Stufe X → X Rächer der Götter oben auf Ablage
+                    # Stufe X → X Rächer der Götter oben auf den NACHZIEHSTAPEL
+                    # (Pfeil ↑ auf der Karte). Über die Ablage kamen sie erst
+                    # nach dem nächsten Mischen zurück – der Zorn der Götter
+                    # soll aber noch in diesem Umlauf hereinlaufen. Die Stufe
+                    # steckt allein in der ANZAHL: jeder einzelne Rächer kostet
+                    # unverändert 5 (siehe make_raecher_card).
+                    # …aber nur, solange der Umlauf überhaupt noch läuft: ist
+                    # der Schließer schon aus dem Stapel heraus, gehen sie auf
+                    # die Ablage und kommen mit dem nächsten Mischen wieder.
                     n_raecher = max(1, card_level)
                     for _ in range(n_raecher):
-                        raecher = make_raecher_card(card_level)
-                        self.discard_pile.append(raecher)
+                        self._lege_oben_auf_nachziehstapel(make_raecher_card())
                 # Eine GENUTZTE (abgewendete) Gefahr verstärkt sich NICHT mehr
                 # – Upgrades passieren nur noch beim Schieben oder Reshuffle.
 
@@ -3561,23 +4736,546 @@ class GameState:
         # Folgekarten: ('wahl', …) sammelt fürs Overlay; sonst direkt platzieren.
         # Neu: ('entfernt', key) entfernt Karte aus dem Spiel; ('wird_zu', key)
         # verwandelt diese Karte in eine andere (in-place Replace).
-        _raeterepublik = getattr(card, 'raeterepublik_dynamic', False)
         for entry in getattr(card, 'folgekarten', []):
-            # Rote Diktatur: Beschlagnahmung nur spawnen wenn noch ein ∞-Ziel da ist.
-            if (_raeterepublik and isinstance(entry, tuple)
-                    and entry and entry[0] == 'beschlagnahmung'
-                    and self._beschlagnahmung_target()[0] is None):
-                continue
             self._dispatch_folgekarte_entry(entry, source_card=card)
 
         if getattr(card, 'extra', None) == 'bringe_raecher_zu_fall':
             self._on_geketteter_raecher_removed()
 
         # Passive Karten: danger_mods feuern ausschließlich via _arrive_destroyed
-        # (Push-off), nicht beim aktiven Commit – sonst Doppeltrigger.
+        # (Push-off), nicht beim aktiven Commit – sonst Doppeltrigger. Dasselbe
+        # gilt für Schwarze Wunden: bei aktiven Karten („Den Spiegel weihen")
+        # schlagen sie hier zu, beim passiven Unerbittlichen Rächer erst beim
+        # Herausschieben (_arrive_pushed_danger).
         if not getattr(card, 'passiv', False):
             self._apply_danger_mods(card)
+            if getattr(card, 'schwarze_wunden', 0):
+                self._spawn_schwarze_wunden(card.schwarze_wunden)
         return self._bundle_recyc_cards(recyc_cards)
+
+    # ── Kaskaden-Begleitkarten: Schwächeanfälle und Wunden ───────────────────
+    #
+    # Schwäche und Verletzung sind die einzigen Gefahren, die pro STUFE eine
+    # Begleitkarte ins Spiel bringen. Die Gefahrkarte selbst ist dafür leicht
+    # abzuwenden (ein Klick, kostet 2×Level+1 Züge); der eigentliche Druck kommt
+    # von den Begleitkarten. Abwenden räumt sie restlos weg.
+
+    def _waechter_blockt(self, res, n=1):
+        """Der ÄUSSERSTE Schützer fängt bis zu `n` Schwäche-/Verletzungs-Stufen
+        ab und bezahlt je Stufe ein Leben. Gibt die Zahl der abgefangenen
+        Stufen zurück (0 = nichts abgefangen).
+
+        Es springt IMMER nur dieser eine an – derselbe, den auch eine tödliche
+        Gefahr losschicken würde (s. _find_schützt_vor_tod_sprite). Reichen
+        seine Leben nicht für alle Stufen, kommt der Rest durch; der nächste
+        Schützer rückt NICHT nach. Früher lief das über eine Schleife, die
+        reihum bei jedem Schützer ein Leben abzog – eine große Schwäche-Welle
+        entkräftete damit den gesamten Bestand auf einmal.
+
+        Aus _upgrade_danger herausgelöst, weil Schwäche und Verletzung seit dem
+        Kaskaden-Ausbau nicht mehr dort durchlaufen – ohne diese Methode hätte
+        der Wächter sie stillschweigend nicht mehr abgewehrt, obwohl sein
+        Tooltip genau das verspricht."""
+        if res not in KASKADEN_BEGLEIT_GEFAHREN or n <= 0:
+            return 0
+        wsp, widx = self._find_schützt_vor_tod_sprite()
+        if wsp is None or wsp.card.uses <= 0:
+            return 0
+        geblockt       = min(n, wsp.card.uses)
+        wsp.card.uses -= geblockt
+        self.waechter_heartbeat_t   = 5.0
+        self.waechter_heartbeat_bpm = 180
+        if wsp.card.uses <= 0:
+            # Schützer erschöpft → zerstören
+            wsp.start_destroy()
+            self.flying_cards.append(wsp)
+            if widx is not None and widx >= 0:
+                self.slots[widx] = None
+            else:
+                for si, s in enumerate(self.storage_slots):
+                    if s is wsp:
+                        self.storage_slots[si] = None
+            if getattr(wsp.card, 'insert_key', None) == 'raecher_in_ketten':
+                self._on_geketteter_raecher_removed()
+            if self._ist_mond_schützer(wsp.card):
+                self._on_mond_schützer_zerstört()
+        return geblockt
+
+    def _begleiter_delta(self, res, delta):
+        """Eine Schwäche-/Verletzungsänderung anwenden.
+
+        Der Wächter (und der Rächer in Ketten) fängt Zunahmen ab – je Stufe ein
+        Leben, wie vor dem Kaskaden-Ausbau. Es springt aber nur der äußerste
+        Schützer an, nicht die ganze Reihe (s. _waechter_blockt). Der Schwarze
+        Spiegel greift hier bewusst NICHT: Schwäche und Verletzung sind keine
+        Gefahren mehr, er invertiert nur noch echte Gefahrenstufen."""
+        if delta == 0:
+            return
+        if delta < 0:
+            self._remove_kaskaden_begleiter(res, -delta)
+            return
+        rest = delta - self._waechter_blockt(res, delta)
+        if rest > 0:
+            self._spawn_kaskaden_begleiter(res, rest)
+
+    def _spawn_kaskaden_begleiter(self, res, n=1):
+        """n Begleitkarten zur Gefahr `res` ins Spiel bringen (eine je Stufe)."""
+        for _ in range(max(0, n)):
+            if res == 'schwäche':
+                self.discard_pile.append(make_insert_card('schwaecheanfall'))
+            elif res == 'verletzung':
+                self._ziehe_wunde()
+
+    def _spawn_schwarze_wunden(self, n=1):
+        """n Schwarze Wunden schlagen – unheilbar, ihr Poolplatz ist verbraucht.
+        Kein Wächter fängt sie ab: sie sind keine Gefahrenstufe, sondern eine
+        Wunde, die einfach da ist (deshalb NICHT über _begleiter_delta)."""
+        for _ in range(max(0, n)):
+            self._ziehe_wunde(schwarz=True)
+
+    def _ziehe_wunde(self, schwarz=False):
+        """Meldet eine Wunde an. Sie fliegt NICHT sofort ein, sondern reiht
+        sich in die Wundenschlange ein (s. _tick_wunden_queue): erst wenn der
+        laufende Push komplett abgewickelt ist und das Brett stillsteht, sucht
+        sie sich ihren Platz und kommt herein. Löst ein Zug mehrere Wunden aus,
+        kommen sie nacheinander – jede sichtbar für sich.
+
+        Sofort und synchron passiert hier nur eines: die Prüfung auf die
+        dreizehnte Wunde. Sie hängt allein am Wundendeck, nicht am Brett –
+        eingerechnet sind dabei die bereits angemeldeten Wunden, sonst
+        griffen zwei Wunden in einem Zug nach demselben letzten Platz."""
+        if len(self.wunden_pool) <= len(self._wunden_queue):
+            self._tod_durch_wunde(schwarz)
+            return
+        self._wunden_queue.append(bool(schwarz))
+        if self._wunden_timer <= 0.0:
+            self._wunden_timer = self.resolve_delay()
+
+    def _waehle_wunden_slot(self):
+        """Slot-Nummer (1-basiert), auf die die nächste Wunde geht – oder None.
+
+        In Rängen, innerhalb eines Rangs zufällig:
+          Rang 0 – alles außer Gefahren (leerer Slot oder gewöhnliche Karte)
+          Rang 1 – Gefahrenkarten
+
+        Der zweite Rang ist der Grund für diese Funktion: früher wurde blind
+        aus allen erlaubten Plätzen gelost, und eine Wunde schob regelmäßig
+        eine Gefahr heraus – die sich dafür prompt hochstufte. Eine Wunde ist
+        Hindernis genug; sie soll nicht nebenbei die Gefahrenuhr weiterdrehen.
+
+        Ausgeschlossen bleiben nur die beiden Fälle aus _slot_wunde_erlaubt:
+        andere Fixplatzkarten (die verdrängt keine Wunde) und TÖDLICHE
+        Gefahren (die Wunde schöbe sie hinaus und beendete das Spiel). Wirklich
+        gar kein Platz bleibt damit nur, wenn das ganze Brett aus Fixplätzen
+        besteht – oder in dem Grenzfall, dass jeder übrige Slot eine tödliche
+        Gefahr trägt; dann verlierst du ohnehin beim nächsten Push, und die
+        Wunde soll dich nicht vorzeitig hinrichten."""
+        kandidaten = [s for s in self.wunden_pool
+                      if self._slot_wunde_erlaubt(s - 1)]
+        if not kandidaten:
+            return None
+
+        def _rang(s):
+            sp = self.slots[s - 1]
+            return 1 if (sp is not None and sp.card.card_type == CT_DANGER) else 0
+
+        bester = min(_rang(s) for s in kandidaten)
+        return random.choice([s for s in kandidaten if _rang(s) == bester])
+
+    def _tick_wunden_queue(self, dt):
+        """Angemeldete Wunden nacheinander einfliegen lassen.
+
+        Wartet auf drei Dinge, in dieser Reihenfolge: keine offene
+        Spielerentscheidung, alle Karten des Zuges aufgelöst, und das Brett
+        steht still (der Push ist durch – _board_busy, nicht is_animating, sonst
+        wartete die Schlange auf sich selbst). Erst dann tickt der Takt."""
+        if not self._wunden_queue:
+            self._wunden_timer = 0.0
+            return
+        if self._awaiting_player_input() or self.resolve_active():
+            return
+        if self._board_busy():
+            return
+        self._wunden_timer -= dt
+        if self._wunden_timer > 0.0:
+            return
+        self._wunden_timer = self.resolve_delay()
+        self._platziere_naechste_wunde()
+
+    def _platziere_naechste_wunde(self):
+        """Nimmt die vorderste angemeldete Wunde und legt sie hin."""
+        schwarz = self._wunden_queue.pop(0)
+        slot    = self._waehle_wunden_slot()
+        if slot is None:
+            return          # kein brauchbarer Platz – überspringen, kein Tod
+        self.wunden_pool.remove(slot)
+        if not self._place_wunde(slot, schwarz=schwarz):
+            self.wunden_pool.append(slot)
+            self.wunden_pool.sort()
+
+    def flush_wunden_queue(self):
+        """Alle angemeldeten Wunden sofort hinlegen, ohne Takt und ohne auf das
+        Brett zu warten. Für Tests und Tutorial-Aufbauten, die einen fertigen
+        Zustand brauchen statt einer Animation."""
+        while self._wunden_queue:
+            self._platziere_naechste_wunde()
+        self._wunden_timer = 0.0
+
+    def _vergifte_wunde(self, card):
+        """Vergiftet Wunden (Schwarzassasin): wandelt eine bereits platzierte
+        NORMALE Wunde in eine Schwarze Wunde um – ausgelöst, wenn eine Karte
+        mit dem Flag `vergiftet_wunden` sie auf dem Förderband passiert (s.
+        _cascade_draw/_shift_left_to_right, wo Fixplatzkarten übersprungen
+        werden). Nur die konkret passierte Wunde, keine Aura auf alle Wunden."""
+        if not getattr(card, 'ist_wunde', False) or getattr(card, 'schwarze_wunde', False):
+            return
+        card.name = SCHWARZE_WUNDE_NAME
+        card.flags.discard('zuege_1')
+        card.inputs = []
+        card.flags.add('passiv')
+        card.passiv          = True
+        card.zuege            = 0
+        card.push_extra       = 0
+        card.display_tags     = {SCHWARZE_WUNDE_NAME: SCHWARZE_WUNDE_TIP}
+        card.schwarze_wunde   = True
+        card.refresh_ausgaenge()
+
+    def _slot_wunde_erlaubt(self, idx):
+        """True, wenn auf Slot `idx` (0-basiert) eine Wunde landen darf.
+
+        Zwei Ausschlussgründe, beide zum Schutz des Spielers:
+        • dort liegt schon eine Fixplatzkarte (die verdrängt keine andere)
+        • dort liegt eine TÖDLICHE Gefahr – die Wunde würde sie herausschieben
+          und damit das Spiel beenden. Eine Verletzung ist ein Hindernis, keine
+          Hinrichtung; sie sucht sich stattdessen einen anderen Platz."""
+        if not self._slot_fixplatz_frei(idx):
+            return False
+        sp = self.slots[idx]
+        return not (sp is not None
+                    and sp.card.card_type == CT_DANGER
+                    and getattr(sp.card, 'tödlich', False))
+
+    def _tod_durch_wunde(self, schwarz=False):
+        """Die dreizehnte Wunde: das Wundendeck ist leer, es gibt keine Karte
+        mehr, die sie tragen könnte. Spielende."""
+        if self.game_over:
+            return
+        self.game_over            = True
+        self.game_over_danger     = 'wunde'
+        self.game_over_card_name  = (SCHWARZE_WUNDE_NAME if schwarz
+                                     else INSERT_CARD_DATA['meine_wunde']['name'])
+        self.game_over_card_level = 1
+        self.game_over_card_count = WUNDE_COUNT + 1
+        # Der Schuldige ist die Wunde selbst, nicht die Karte, die sie geschlagen
+        # hat – und sie liegt nirgends im Spiel. Für die Animation wird sie
+        # eigens erzeugt (der Fixplatz ist dabei belanglos, alle Wunden sind
+        # gleich); sie fliegt aus dem Wundendeck herein statt von der Ablage.
+        self._start_death_anim(make_wunde_card(1, schwarz=schwarz),
+                               from_discard=False)
+
+    def _slot_fixplatz_frei(self, idx):
+        """True, wenn Slot `idx` (0-basiert) von einer NEUEN Fixplatzkarte belegt
+        werden darf – also leer ist oder eine gewöhnliche, verdrängbare Karte
+        trägt. Eine Fixplatzkarte verdrängt nie eine andere: sonst könnte eine
+        Verletzung den Unerbittlichen Rächer von seinem Weg kicken."""
+        return 0 <= idx < len(self.slots) and not self._is_fixplatz(self.slots[idx])
+
+    @staticmethod
+    def _is_fixplatz(sp):
+        """True, wenn dieses Sprite eine an ihren Slot genagelte Karte trägt
+        (Wunden, der Unerbittliche Rächer und verankerte Schützer). Solche
+        Karten werden von hereinkommenden Karten übersprungen, vom Mischen
+        nicht eingesammelt und von keiner anderen Fixplatzkarte verdrängt."""
+        return sp is not None and getattr(sp.card, 'fixplatz_slot', None) is not None
+
+    # ── Schützer-Verankerung ──────────────────────────────────────────────────
+    # Ein Wächter / Rächer in Ketten wird nie auf die Ablage geschoben. Würde
+    # der Push ihn hinten herausdrängen, nagelt er sich stattdessen an seinem
+    # aktuellen Platz fest und ist ab da eine ganz gewöhnliche Fixplatzkarte.
+    # Weil er passiv ist, bleibt er dort liegen, bis seine Leben aufgebraucht
+    # sind – er kann also nicht mehr verlorengehen, kostet dafür aber dauerhaft
+    # einen Slot. Liegen mehrere auf den letzten Plätzen, verankern sie sich
+    # nacheinander (jeder verankerte macht den nächsten zum Verlierer des
+    # Pushes), bis im Extremfall das ganze Brett festliegt.
+
+    @staticmethod
+    def _ist_schützer(sp):
+        """True, wenn dieses Sprite einen Wächter / Rächer in Ketten trägt –
+        also einen Schützer, der sich beim Push VERANKERT statt zu fallen.
+
+        Die Mond-Gefahr ab Lv.4 ist bewusst ausgenommen, obwohl sie `schützt`
+        trägt: sie ist Schützer UND Gefahr in einer Karte, und ein verankerter
+        Blutmond verteidigte sich vor sich selbst. Er bliebe für immer auf
+        seiner Stufe liegen, könnte nie zum „Aufprall der Götter" hochlaufen
+        und wäre damit ein Schild ganz ohne Frist. Er wandert deshalb wie jede
+        andere Gefahr über das Förderband: verbrauchst du seine Leben nicht
+        rechtzeitig, stuft er sich hoch."""
+        return (sp is not None and getattr(sp.card, 'schützt', False)
+                and not getattr(sp.card, 'mond_schützer', False))
+
+    def _push_kandidat(self, slots, fix, mit_nachziehen):
+        """Index des Slots, dessen Karte der nächste Push hinten heraus auf die
+        Ablage schöbe – oder None, wenn niemand herausfällt (das Band hat noch
+        eine Lücke, in der die Kette hängen bleibt).
+
+        `fix` ist die Menge der Slots, die als Fixplatz gelten (real belegt ODER
+        in einer Simulation als verankert angenommen). `mit_nachziehen` bildet
+        die beiden Förderband-Varianten ab: _cascade_draw schiebt eine neue
+        Karte von links herein, _shift_left_to_right lässt die linkeste Karte
+        selbst wandern."""
+        frei = [i for i in range(SLOT_COUNT) if i not in fix]
+        if not frei:
+            return None                     # alles genagelt – nichts rutscht
+        if mit_nachziehen:
+            region = frei
+        else:
+            first = next((i for i in frei if slots[i] is not None), None)
+            if first is None:
+                return None                 # keine wandernde Karte vorhanden
+            # Rechts von ihr ist kein freier Slot mehr? Dann fällt sie selbst.
+            region = [i for i in frei if i > first] or [first]
+        if any(slots[i] is None for i in region):
+            return None                     # Lücke: die Kette endet dort
+        return region[-1]
+
+    def _push_verlierer(self, slots, mit_nachziehen):
+        """Wie _push_kandidat, aber mit eingerechneter Schützer-Verankerung:
+        gibt den Slot der Karte zurück, die WIRKLICH auf der Ablage landet.
+        Für Simulationen (s. _auto_commit_lethal) – verändert nichts."""
+        fix = set(i for i in range(SLOT_COUNT) if self._is_fixplatz(slots[i]))
+        while True:
+            idx = self._push_kandidat(slots, fix, mit_nachziehen)
+            if idx is None or not self._ist_schützer(slots[idx]):
+                return idx
+            fix.add(idx)                    # dieser Schützer bliebe liegen
+
+    def _verankere_schützer_vor_push(self, mit_nachziehen):
+        """Vorlauf VOR jedem Push: nagelt jeden Schützer fest, den das
+        Förderband sonst auf die Ablage schöbe.
+
+        Muss vorher laufen und darf nicht in _push_off nachgeholt werden: dort
+        ist der alte Platz der Karte längst von ihrem linken Nachbarn
+        überschrieben (s. _cascade_draw), „ihr aktueller Platz" existiert dann
+        nicht mehr. Danach läuft der Push unverändert – er überspringt die neue
+        Fixplatzkarte und schiebt die nächste heraus."""
+        fix = set(i for i in range(SLOT_COUNT) if self._is_fixplatz(self.slots[i]))
+        while True:
+            idx = self._push_kandidat(self.slots, fix, mit_nachziehen)
+            if idx is None or not self._ist_schützer(self.slots[idx]):
+                return
+            self._verankere_schützer(self.slots[idx].card, idx)
+            fix.add(idx)
+
+    def _verankere_schützer(self, card, idx):
+        """Nagelt den Schützer an Slot `idx` (0-basiert) fest – inkl. Chip."""
+        set_schützer_fixplatz(card, idx + 1)
+
+    def _entanker_schützer(self, card):
+        """Löst die Verankerung wieder. Nötig, sobald ein Schützer seinen Slot
+        doch verlässt (verdrängt durch eine Wunde, vom Spieler in den Speicher
+        gelegt, oder nach einem Abfangflug ohne freien Rückweg): er setzt sich
+        beim nächsten Mal an einer anderen Stelle hin, und eine Karte mit
+        veraltetem Fixplatz würde sich im Umlauf an einen fremden Slot nageln."""
+        if getattr(card, 'schützt', False) and getattr(card, 'fixplatz_slot', None) is not None:
+            set_schützer_fixplatz(card, None)
+
+    def _place_wunde(self, slot, schwarz=False):
+        """Legt die Wunde für `slot` (1-basiert) auf ihren Fixplatz. Eine dort
+        liegende gewöhnliche Karte wird per _push_off verdrängt – genauso, wie es
+        die Fixplatz-Speicherkarten schon handhaben. Liegt dort eine andere
+        Fixplatzkarte oder eine tödliche Gefahr, passiert gar nichts (der
+        Aufrufer filtert das vorher aus, s. _slot_wunde_erlaubt; die Prüfung
+        steht hier trotzdem noch einmal, damit kein künftiger Aufrufer den
+        Spieler versehentlich umbringt).
+        Die Wunde fliegt dabei vom Wunden-Deck links außerhalb des Bildes herein.
+
+        Trifft es ausgerechnet den Schließer, wird auch der ganz normal
+        herausgeschoben – und löst bei Ankunft auf der Ablage seinen Reshuffle
+        aus. Das ist Absicht: die Wunde reißt die Runde mit ab.
+
+        Gibt True zurück, wenn die Wunde wirklich liegt – der Aufrufer gibt den
+        Platz sonst ins Wundendeck zurück."""
+        idx = slot - 1
+        if not self._slot_wunde_erlaubt(idx):
+            return False
+        existing = self.slots[idx]
+        if existing is not None:
+            self.slots[idx] = None
+            self._push_off(existing)
+        card = make_wunde_card(slot, schwarz=schwarz)
+        sp   = CardSprite(card, WUNDEN_DECK_X, WUNDEN_DECK_Y, face_down=False)
+        sp.move_to(SLOT_X[idx], SLOT_Y[idx], duration=ANIM_FROM_DRAW)
+        self.slots[idx] = sp
+        return True
+
+    # ── Unerbittlicher Rächer der Götter ──────────────────────────────────────
+
+    def _unerbittlicher(self):
+        """(Index, Sprite) des Unerbittlichen Rächers, oder (None, None)."""
+        for i, sp in enumerate(self.slots):
+            if sp is not None and getattr(sp.card, 'unerbittlich', False):
+                return i, sp
+        return None, None
+
+    def _unerbittlicher_schritt(self, n=1):
+        """Rückt den Unerbittlichen Rächer n Slots Richtung Ablage vor.
+
+        Ausgelöst zu jedem Rundenstart (ein Schritt, s. _finalize_shuffle) und
+        von seinen Schergen (ein Schritt je ausgegebener Reliquie und je
+        benutztem Rächer der Götter, s. _finalize_commit).
+
+        Fixplatzkarten auf dem Weg – also Wunden – werden ÜBERSPRUNGEN, nicht
+        verdrängt: nichts hält ihn auf, eine Verletzung macht ihn nur schneller.
+        Eine gewöhnliche Karte auf dem Zielslot tauscht mit ihm den Platz.
+        Findet sich rechts von ihm überhaupt kein Slot mehr, ist er am Ende
+        angekommen → „Alles ist verloren".
+
+        AUSNAHME Schützer: einen verankerten Wächter / Rächer in Ketten kann er
+        weder verdrängen (Fixplatz) noch übergehen – er fällt ihn an, s.
+        _raecher_ausfall. Das kostet ihn den Schritt."""
+        rest = max(0, n)
+        while rest > 0:
+            if self._raecher_lunge is not None:
+                # Ausfall läuft noch: die restlichen Schritte holt er nach,
+                # sobald der Schützer zersprungen ist (s. _tick_raecher_lunge).
+                self._raecher_lunge['rest'] += rest
+                return
+            rest -= 1
+            i, sp = self._unerbittlicher()
+            if sp is None or getattr(sp.card, 'alles_ist_verloren', False):
+                return
+            ziel = None
+            for j in range(i + 1, SLOT_COUNT):
+                if self._is_fixplatz(self.slots[j]):
+                    if self._ist_schützer(self.slots[j]):
+                        self._raecher_ausfall(sp, i, j, rest)
+                        return
+                    continue          # Wunde: überspringen
+                ziel = j
+                break
+            if ziel is None:
+                self._alles_ist_verloren(sp.card)
+                return
+            weichende = self.slots[ziel]
+            self.slots[ziel] = sp
+            sp.move_to(SLOT_X[ziel], SLOT_Y[ziel], duration=ANIM_SHIFT)
+            self.slots[i] = weichende
+            if weichende is not None:
+                weichende.move_to(SLOT_X[i], SLOT_Y[i], duration=ANIM_SHIFT)
+            sp.card.fixplatz_slot  = ziel + 1
+            sp.card.display_tags   = unerbittlich_display_tags(ziel + 1)
+
+    def _raecher_ausfall(self, sp, heim, opfer, rest=0):
+        """Der Unerbittliche will auf einen Slot, den ein verankerter Schützer
+        hält. Verdrängen kann er ihn nicht (Fixplatz verdrängt nie Fixplatz),
+        also fällt er ihn an: er fliegt kurz hinüber, kehrt zurück, und danach
+        zerspringt der Schützer. Der Schritt ist damit verbraucht – jeder
+        Schützer hält ihn genau eine Runde auf und stirbt dafür.
+
+        Wichtig: er bleibt dabei LOGISCH in seinem Slot, nur das Sprite fliegt.
+        Ihn wie die Morgengrauen-Finte aus self.slots zu nehmen wäre fatal –
+        _finalize_shuffle zieht unmittelbar nach seinem Schritt nach
+        (_cascade_draw), eine neue Karte fiele in seinen leeren Slot, und der
+        Rächer hätte bei der Rückkehr keinen Platz mehr."""
+        # Etwas links vom Opfer stehenbleiben: die Slots werden in Indexreihen-
+        # folge gezeichnet, direkt übereinander verschwände er hinter der Karte.
+        sp.move_to(SLOT_X[opfer] - 18, SLOT_Y[opfer] - 10, duration=ANIM_SHIFT)
+        self._raecher_lunge = {'sp': sp, 'heim': heim, 'opfer': opfer,
+                               'phase': 'hin', 'rest': rest}
+
+    def _tick_raecher_lunge(self):
+        """Zweiphasiger Ausfall des Unerbittlichen: hin, zurück, dann zerspringt
+        der Schützer. Läuft über die Slot-Sprites (die werden getickt und an
+        sp.x/sp.y gezeichnet), damit beide Slots die ganze Zeit belegt bleiben."""
+        lu = self._raecher_lunge
+        if lu is None:
+            return
+        sp = lu['sp']
+        if not sp.has_arrived():
+            return
+        if lu['phase'] == 'hin':
+            lu['phase'] = 'zurueck'
+            sp.move_to(SLOT_X[lu['heim']], SLOT_Y[lu['heim']], duration=ANIM_SHIFT)
+            return
+        self._raecher_lunge = None
+        opfer = self.slots[lu['opfer']]
+        # Der Schützer kann zwischenzeitlich weg sein (Abfangflug einer tödlichen
+        # Gefahr) – dann war der Ausfall umsonst, aber nichts geht kaputt.
+        if self._ist_schützer(opfer):
+            self.slots[lu['opfer']] = None
+            opfer.start_destroy()
+            self.flying_cards.append(opfer)
+            if getattr(opfer.card, 'insert_key', None) == 'raecher_in_ketten':
+                self._on_geketteter_raecher_removed()
+        if lu['rest'] > 0:
+            self._unerbittlicher_schritt(lu['rest'])
+
+    def _alles_ist_verloren(self, card):
+        """Endzustand: der Unerbittliche verliert seinen Fixplatz und damit den
+        Schutz des Förderbands – die nächste hereinkommende Karte schiebt ihn in
+        die Ablage. Gleichzeitig sperrt er ab jetzt das Mischen per Enter
+        (s. kulturspiel.py), sodass dem Spieler kein Ausweg mehr bleibt."""
+        if getattr(card, 'alles_ist_verloren', False):
+            return
+        card.fixplatz_slot      = None
+        card.alles_ist_verloren = True
+        card.flags.add('alles_ist_verloren')
+        card.display_tags       = unerbittlich_display_tags(None)
+
+    def _remove_kaskaden_begleiter(self, res, n=1):
+        """Nimmt n Begleitkarten zurück (Gegenstück zum Herabstufen)."""
+        for _ in range(max(0, n)):
+            if res == 'schwäche':
+                self._remove_one_card_from_play('schwaecheanfall')
+            elif res == 'verletzung':
+                self._recall_eine_wunde()
+
+    def _wunden_im_spiel(self):
+        """Alle ZURÜCKHOLBAREN Wunden-Sprites auf den Slots.
+
+        Schwarze Wunden stehen bewusst NICHT darin: sie heilen nie, weder durch
+        Auskurieren noch durch das Abwenden der Verletzung. Ihr Platz im
+        Wundendeck bleibt verbraucht – genau das macht sie zur Uhr."""
+        return [(i, sp) for i, sp in enumerate(self.slots)
+                if sp is not None and getattr(sp.card, 'ist_wunde', False)
+                and not getattr(sp.card, 'schwarze_wunde', False)]
+
+    def _recall_eine_wunde(self):
+        wunden = self._wunden_im_spiel()
+        if not wunden:
+            return
+        i, sp = wunden[-1]
+        self.slots[i] = None
+        self.wunden_pool.append(getattr(sp.card, 'fixplatz_slot', i + 1))
+        self.wunden_pool.sort()
+        sp.move_to(WUNDEN_DECK_X, WUNDEN_DECK_Y, duration=ANIM_TO_DISC)
+        self.flying_cards.append(sp)
+
+    def _clear_kaskaden_begleiter(self, res):
+        """Räumt ALLE Begleitkarten einer Gefahr weg – nach dem Abwenden.
+        Schwächeanfälle zerspringen (aus dem Spiel), Wunden kehren geschlossen
+        in ihr Deck zurück und stehen später wieder zur Verfügung."""
+        if res == 'schwäche':
+            self._remove_card_from_play('schwaecheanfall')
+        elif res == 'verletzung':
+            while self._wunden_im_spiel():
+                self._recall_eine_wunde()
+
+    def _apply_ungenutzt_folgekarten(self, card):
+        """Folgekarten-Effekte, die erst beim Herausschieben feuern.
+
+        Gibt True zurück, wenn die Karte dabei ihre Identität gewechselt hat
+        (wird_zu) – der Aufrufer darf sie dann nicht zerstören, sondern muss sie
+        als ihre neue Identität weiterlaufen lassen."""
+        verwandelt = False
+        for entry in (getattr(card, 'ungenutzt_folgekarten', None) or []):
+            if isinstance(entry, tuple) and len(entry) == 2 and entry[0] == 'wird_zu':
+                self._transform_card_inplace(card, entry[1])
+                card._just_transformed = False
+                verwandelt = True
+            else:
+                self._dispatch_folgekarte_entry(entry, source_card=card)
+        return verwandelt
 
     def _apply_danger_mod_list(self, entries):
         """Wendet eine Liste von Gefahr-Mod-Einträgen an (intern genutzt von
@@ -3586,18 +5284,43 @@ class GameState:
             if len(entry) == 3 and entry[1] == 'set':
                 dres, _, target_level = entry
                 tgt = self._resolve_danger_target(dres)
+                # Schwäche und Verletzung dürfen NICHT gesetzt werden. Ihre
+                # Begleitkarten (Anfälle/Wunden) hängen an den einzelnen
+                # Stufenschritten; ein Sprung auf einen Festwert würde sie
+                # stillschweigend übergehen und Pool und Level auseinanderlaufen
+                # lassen. Aktuell erzeugt kein Kartendatum so einen Eintrag –
+                # diese Sperre hält es so.
+                if tgt in KASKADEN_BEGLEIT_GEFAHREN:
+                    continue
                 if tgt is not None:
                     self._set_danger(tgt, target_level, announce=True)
             elif len(entry) == 3 and entry[1] == 'upgrade_n':
                 dres, _, n = entry
                 tgt = self._resolve_danger_target(dres)
-                if tgt is not None:
+                if tgt in KASKADEN_BEGLEIT_GEFAHREN:
+                    # Über _begleiter_delta, NICHT direkt über
+                    # _spawn_kaskaden_begleiter: sonst liefe der Schützer-Abfang
+                    # ins Leere. Genau das war der Fall – der Wächter wehrte
+                    # zwar jedes Delta ab (Zweig unten), aber kein einziges
+                    # GefahrHoch(). Und ausgerechnet die Schwäche kommt fast nur
+                    # über GefahrHoch herein („Schwäche 5" der Blutmond-Karte),
+                    # während die Wunden mehrheitlich über Deltas laufen – der
+                    # Wächter sah deshalb so aus, als schütze er nur vor Wunden.
+                    self._begleiter_delta(tgt, n)
+                elif tgt is not None:
                     for _ in range(n):
                         self._upgrade_danger(tgt, announce=True)
             else:
                 dres, delta = entry[0], entry[1]
                 tgt = self._resolve_danger_target(dres)
                 if tgt is None or delta == 0:
+                    continue
+                # Schwäche/Verletzung haben KEINE Gefahrenkaskade mehr. Ein
+                # Delta erzeugt bzw. entfernt direkt Hinderniskarten; es gibt
+                # kein danger_level, keine Gefahrkarte und damit auch keine
+                # Tödlichkeit. Bewusst ohne Obergrenze – das darf eskalieren.
+                if tgt in KASKADEN_BEGLEIT_GEFAHREN:
+                    self._begleiter_delta(tgt, delta)
                     continue
                 if delta > 0:
                     for _ in range(delta):
@@ -3609,7 +5332,7 @@ class GameState:
     def _apply_danger_mods(self, card):
         """Wendet danger_mods der Karte an. Wird beim Aktivieren nicht-passiver
         Karten und beim push-off-Zerstören passiver Karten aufgerufen."""
-        raw_danger_mods = [] if getattr(card, 'mond_danger', False) else getattr(card, 'danger_mods', [])
+        raw_danger_mods = getattr(card, 'danger_mods', [])
         if self.is_flipped(card):
             raw_danger_mods = self._invert_danger_mods(raw_danger_mods)
         self._apply_danger_mod_list(raw_danger_mods)
@@ -3879,10 +5602,6 @@ class GameState:
 
         Rächer (`is_raecher`) laufen über ihre eigene Mechanik, nie hier.
 
-        Ausnahmezustand: wenn res=='verdacht', Verdacht bereits ≥ Lv.1 und
-        eine Ausnahmezustand-Karte sichtbar ist, wird das Upgrade auf die
-        stärkste andere aktive Gefahr umgelenkt.
-
         Wächter: wenn Schwäche oder Verletzung hochgestuft werden soll und
         der Wächter sichtbar und mit Uses > 0 ist, wird das Upgrade blockiert.
 
@@ -3890,38 +5609,16 @@ class GameState:
         wird das Upgrade zu einem Downgrade (einmalig pro Ressource)."""
         if res not in self.danger_levels:
             return
-        # Wächter-Interception für Schwäche/Verletzung
-        if res in ('schwäche', 'verletzung'):
-            wsp, widx = self._find_waechter_sprite()
-            if wsp is not None and wsp.card.uses > 0:
-                wsp.card.uses = wsp.card.uses - 1
-                self.waechter_heartbeat_t   = 5.0
-                self.waechter_heartbeat_bpm = 180
-                if wsp.card.uses <= 0:
-                    # Schützer erschöpft → zerstören
-                    wsp.start_destroy()
-                    self.flying_cards.append(wsp)
-                    if widx is not None and widx >= 0:
-                        self.slots[widx] = None
-                    else:
-                        for si, s in enumerate(self.storage_slots):
-                            if s is wsp:
-                                self.storage_slots[si] = None
-                    if getattr(wsp.card, 'insert_key', None) == 'raecher_in_ketten':
-                        self._on_geketteter_raecher_removed()
-                return  # Upgrade NICHT durchführen
+        # Wächter-Interception für Schwäche/Verletzung. Regulär laufen die
+        # beiden seit dem Kaskaden-Ausbau über _begleiter_delta; dieser Zweig
+        # bleibt für etwaige direkte Aufrufe erhalten.
+        if self._waechter_blockt(res):
+            return  # Upgrade NICHT durchführen
         # Spiegel-Interception (delta > 0 → invertieren zu downgrade)
         if self._spiegel_intercept(res, +1):
             self._downgrade_danger(res, announce=announce)
             self._spiegel_intercepting = False
             return
-        if (res == 'verdacht'
-                and self.danger_levels.get('verdacht', 0) >= 1
-                and self._ausnahmezustand_visible()):
-            others = {r: lv for r, lv in self.danger_levels.items()
-                      if r != 'verdacht' and lv > 0}
-            if others:
-                res = max(others, key=others.get)
         maxlv     = danger_max_level(res)
         old       = self.danger_levels.get(res, 0)
         old_count = self.danger_count(res)
@@ -4017,10 +5714,6 @@ class GameState:
         else:
             self._remove_danger_type(res)
         self.danger_levels[res] = new
-        if new > 0:
-            pass
-        else:
-            pass
         if announce:
             self._push_danger_announcement({
                 'res':       res,
@@ -4093,9 +5786,14 @@ class GameState:
         if not self.draw_pile:
             return
         new_card = self.draw_pile.pop(0)
+        # Nur noch die ERLEUCHTUNGEN selbst lösen sich hier auf. Die beiden
+        # Seher sind schon beim Herausschieben der Dämmerung restlos aus dem
+        # Spiel genommen worden (_entferne_seher) – sie können gar nicht mehr
+        # nachgezogen werden. Erleuchtungen dagegen liegen zu diesem Zeitpunkt
+        # womöglich schon im Stapel und müssen weiterhin abgefangen werden.
         if (self.vertreibt_erleuchtung_active
-                and (getattr(new_card, 'extra', None) in ('erleuchtung', 'erleuchtung_discard')
-                     or new_card.name in ('Großer Seher', 'Prophet'))):
+                and getattr(new_card, 'extra', None) in ('erleuchtung',
+                                                         'erleuchtung_discard')):
             vert_sprite = CardSprite(new_card, DRAW_X, DRAW_Y, face_down=False)
             vert_sprite.start_destroy()
             self.flying_cards.append(vert_sprite)
@@ -4107,6 +5805,9 @@ class GameState:
         if getattr(new_card, 'fixplatz_speicher_2', False):
             self._place_on_storage_2(new_card)
             return
+        # Schützer, die dieser Push sonst auf die Ablage schöbe, nageln sich
+        # jetzt an ihrem Platz fest – VOR der Schiebekette (s. Methode).
+        self._verankere_schützer_vor_push(mit_nachziehen=True)
         new_sprite     = CardSprite(new_card, DRAW_X, DRAW_Y, face_down=True)
         incoming       = new_sprite
         wissen         = self.resources['wissen']
@@ -4114,23 +5815,40 @@ class GameState:
         always_visible = getattr(new_card, 'immer_sichtbar', False)
         for i in range(SLOT_COUNT):
             current = self.slots[i]
+            # Fixplatzkarten (Wunden, Unerbittlicher Rächer) sind an ihren Slot
+            # genagelt: eine hereinkommende Karte tauscht NICHT mit ihnen,
+            # sondern überspringt den Platz und versucht es beim nächsten.
+            if self._is_fixplatz(current):
+                if getattr(incoming.card, 'vergiftet_wunden', False) and current is not None:
+                    self._vergifte_wunde(current.card)
+                continue
             if current is None:
                 self.slots[i] = incoming
                 incoming.move_to(SLOT_X[i], SLOT_Y[i], duration=ANIM_FROM_DRAW, delay=delay)
-                eff_thr = 0 if erleuchtung else self.slot_wissen_thresholds[i]
+                eff_thr = 0 if erleuchtung else self._effective_slot_threshold(i)
                 if incoming is new_sprite and (always_visible or wissen >= eff_thr):
                     incoming.start_flip(delay=delay + ANIM_FROM_DRAW * 0.6)
                 return
             self.slots[i] = incoming
             incoming.move_to(SLOT_X[i], SLOT_Y[i], duration=ANIM_SHIFT, delay=delay)
-            eff_thr = 0 if erleuchtung else self.slot_wissen_thresholds[i]
+            eff_thr = 0 if erleuchtung else self._effective_slot_threshold(i)
             if incoming is new_sprite and (always_visible or wissen >= eff_thr):
                 incoming.start_flip(delay=delay + ANIM_SHIFT * 0.6)
             incoming = current
         self._push_off(incoming, delay)
 
     def _push_off(self, sp, delay=0.0):
+        # Ein Schützer verlässt seinen Slot hier nur noch, wenn ihn etwas
+        # anderes als das Förderband verdrängt hat (eine Wunde, eine
+        # Fixplatz-Speicherkarte). Dann verliert er seine Verankerung – beim
+        # nächsten Umlauf setzt er sich woanders hin.
+        self._entanker_schützer(sp.card)
         used = getattr(sp.card, 'used_this_round', False)
+        # Ungenutzt-Züge (Schwächeanfall): die Karte kostet dich Zeit, WEIL du
+        # sie liegen gelassen hast. Billiger als das Entfernen, aber es kommt
+        # bei jedem Umlauf wieder. Siehe card.zuege_ungenutzt.
+        if not used and getattr(sp.card, 'zuege_ungenutzt', 0):
+            self.start_auto_push(sp.card.zuege_ungenutzt)
         # Tutorial-Demo-Schutz: ungenutzte Gefahrkarten dürfen nicht auf die
         # Ablage geschoben werden (würde sonst ungewollt ein Upgrade auslösen).
         # Die Karte bleibt am rechten Rand verankert, damit der Spieler sie
@@ -4145,21 +5863,12 @@ class GameState:
                                duration=ANIM_SHIFT, delay=delay)
                     return
 
-        # Macht-unverwundbar-Check: beim Herausschieben, bevor die tödliche
-        # Gefahr zur Ablage fliegt. (Der Schützer-Abfang läuft erst, wenn die
-        # Gefahr die Ablage erreicht – siehe _arrive_pushed_danger.)
-        if (sp.card.card_type == CT_DANGER
-                and getattr(sp.card, 'tödlich', False)
-                and not used
-                and not getattr(sp.card, 'mond_danger', False)):
-            if self._macht_unverwundbar_active():
-                # Macht unverwundbar: einfach zur Ablage, kein Tod
-                self.discard_pile.append(sp.card)
-                sp.move_to(DISC_X, DISC_Y, duration=ANIM_TO_DISC, delay=delay)
-                sp.discard_on_arrive = False
-                sp.collapsed         = True
-                self.flying_cards.append(sp)
-                return
+        # Hier stand früher der Macht-unverwundbar-Check: eine sichtbare
+        # Mond-Gefahr ab Lv.4 ließ jede fremde tödliche Gefahr folgenlos zur
+        # Ablage durch. Das Flag gibt es nicht mehr – der Blutmond schützt
+        # jetzt über den ganz gewöhnlichen Schützer-Abfang, der erst greift,
+        # wenn die Gefahr die Ablage erreicht (s. _arrive_pushed_danger), und
+        # der Leben kostet statt nichts.
 
         # Ritualkarten zirkulieren wie umlauf-Karten (→ Ablage), damit die
         # Ritual-Abbruch-Logik (Rächer + Gruppe vernichten) bei UNGENUTZTEM
@@ -4174,10 +5883,15 @@ class GameState:
         # Logik. (Wahlkarten sollen ungenutzt ebenso auf den Unbenutzt-Stapel gehen
         # und über Kontakte zurückholbar sein – nicht direkt auf die Ablage.)
         _routable = sp.card.card_type in (CT_OPTION, CT_GOD, CT_CHOICE)
-        # Vor erstem Reshuffle ODER wenn diese Runde genutzt ODER einmalig: → Ablage
+        # Während des Startschutzes ODER wenn diese Runde genutzt ODER einmalig:
+        # → Ablage. Der Startschutz steht ALLEIN in push_off_to_discard_rounds
+        # (Standard 0 = kein Schutz, nur der Agent bringt welchen mit). Ein
+        # zweites Flag daneben („first_reshuffle_done") gab es hier schon –
+        # es wurde nur im Countdown gesetzt und blieb bei 0 Schutzrunden für
+        # immer falsch, sodass gar nichts mehr ins Archiv ging.
         if (_routable
                 and not eff_umlauf
-                and (not self.first_reshuffle_done or used or _consumed)):
+                and (self.push_off_to_discard_rounds > 0 or used or _consumed)):
             sp.move_to(DISC_X, DISC_Y, duration=ANIM_TO_DISC, delay=delay)
             sp.discard_on_arrive  = True
             sp.archiv_on_arrive = False
@@ -4204,6 +5918,24 @@ class GameState:
         self.flying_cards.append(sp)
 
     # ── Mischen ───────────────────────────────────────────────────────────────
+
+    def enter_mischen_gesperrt(self):
+        """True, wenn Enter gerade nicht mischen darf.
+
+        Zwei Gründe: eine offene tödliche Gefahr liegt im Slot (der Spieler soll
+        sie erst abwenden) – oder der Unerbittliche Rächer ist am Ende seines
+        Weges angekommen und trägt „Alles ist verloren". Letzteres ist seine
+        eigentliche Waffe: ohne Mischen kann der Spieler das Förderband nicht
+        mehr zurücksetzen, und es schiebt ihn unweigerlich in die Ablage."""
+        for sp in self.slots:
+            if sp is None or sp.face_down:
+                continue
+            card = sp.card
+            if getattr(card, 'alles_ist_verloren', False):
+                return True
+            if card.card_type == CT_DANGER and getattr(card, 'tödlich', False):
+                return True
+        return False
 
     def reshuffle_manual(self):
         """Manuelles Reshuffle (Enter): Schließerkarte zur Ablage schicken.
@@ -4290,15 +6022,43 @@ class GameState:
         self.discard_pile.append(card)
         self._begin_schließer_reshuffle()
 
+    # Anteil des Wissens, den der Schließer am Ende jedes Umlaufs frisst.
+    # Abgerundet, damit 1 Wissen nie zerfällt (floor(0.5) = 0) – die unterste
+    # Slot-Schwelle bleibt also erreichbar und stabil.
+    WISSENS_VERSCHLEISS = 0.5
+
+    def _apply_wissens_verschleiss(self):
+        """Ressourcen veralten: der Schließer frisst die Hälfte deines Wissens.
+
+        Das ist die einzige laufende Wissenssenke und damit der Grund, warum
+        Wissen eine Stufe und keine Währung ist: bei Einkommen I pro Umlauf
+        pendelt es zwischen Tal ≈ I und Spitze ≈ 2I. Welche Schwelle du dir
+        dauerhaft leisten willst, ist damit deine Entscheidung."""
+        alt = self.resources.get('wissen', 0)
+        verlust = int(alt * self.WISSENS_VERSCHLEISS)   # abgerundet
+        if verlust <= 0:
+            return
+        self.resources['wissen'] = alt - verlust
+        # Slots, deren Schwelle jetzt unterschritten ist, klappen wieder zu –
+        # trigger_slot_flips arbeitet bidirektional.
+        self.trigger_slot_flips()
+
     def _begin_schließer_reshuffle(self):
         """Pusht nicht-tödliche Gefahren aus sichtbaren Slots (löst Upgrade aus),
         dann startet das normale Reshuffle. Entspricht dem alten reshuffle_manual-Body."""
+        # Verschleiß VOR dem Mischen: ein Umlauf ist zu Ende.
+        self._apply_wissens_verschleiss()
         nontödlich = [
             i for i, sp in enumerate(self.slots)
             if sp is not None
             and sp.card.card_type == CT_DANGER
             and not sp.face_down
             and not getattr(sp.card, 'tödlich', False)
+            # Fixplatzkarten verlassen ihren Slot nie von selbst. Ohne diese
+            # Ausnahme flöge der Unerbittliche Rächer – als sichtbare, nicht
+            # tödliche Gefahr – bei JEDEM Mischen heraus und löste sofort seine
+            # Rächerflut aus.
+            and not self._is_fixplatz(sp)
         ]
         if nontödlich:
             delay = 0.0
@@ -4319,6 +6079,16 @@ class GameState:
             return
         if self.pending_card_target is not None:
             return
+        if self.ferne_wahl is not None:
+            return                       # Auswahl läuft – tick ruft gleich wieder an
+        # Vor dem Mischen die Ferne Zukunft anbieten. _open_ferne_wahl setzt
+        # _ferne_picks auf [], daher fragt der zweite Anlauf (aus
+        # _ferne_finish) nicht noch einmal.
+        if self._ferne_picks is None and self._ferne_wahl_faellig():
+            self._open_ferne_wahl()
+            return
+        ferne_picks       = self._ferne_picks
+        self._ferne_picks = None
 
         self.reshuffle_count += 1
 
@@ -4327,19 +6097,14 @@ class GameState:
         # EINE Karte des nächsthöheren Levels ersetzt; auf Max verdoppelt sich
         # stattdessen die Anzahl. Die neuen Karten landen auf der Ablage und
         # werden gleich mit eingemischt (Reshuffle ist der LETZTE Schritt).
-        # Solange die Runde-1-Infokarte liegt, kein Gefahrenzuwachs.
-        # Erst danach die Karte downgraden (uses reduzieren).
-        runde1_card_active = self.runde1_info_sprite is not None
-        if not getattr(self, 'tutorial_no_danger', False) and not runde1_card_active:
+        if not getattr(self, 'tutorial_no_danger', False):
             max_res = self.next_danger_target()
             self._upgrade_danger(max_res, announce=True, deferred=True)
 
         if self.push_off_to_discard_rounds > 0:
             self.push_off_to_discard_rounds -= 1
-            if self.push_off_to_discard_rounds == 0:
-                self.first_reshuffle_done = True
-                if self.runde1_info_sprite is not None:
-                    self.runde1_info_sprite.start_destroy()
+            if self.push_off_to_discard_rounds == 0 and self.schutz_info_sprite is not None:
+                self.schutz_info_sprite.start_destroy()
 
         # (Kultisten-Flucht beim Reshuffle während Packen entfernt – siehe
         # neue Abreise-Karten-Mechanik unten in do_pack_step.)
@@ -4353,7 +6118,12 @@ class GameState:
                 self._push_storage_to_discard(si, _clear_last_action=True)
 
         for i, sp in enumerate(self.slots):
-            if sp:
+            # Fixplatzkarten werden NICHT eingesammelt: sie sind an ihren Slot
+            # genagelt und überstehen das Mischen dort. Nur so bleibt die Wunde
+            # das, was ihr Tooltip verspricht („blockiert dauerhaft ihren Slot"),
+            # und nur so kann der Unerbittliche Rächer überhaupt Runde um Runde
+            # weiterrücken, statt im Nachziehstapel zu verschwinden.
+            if sp and not self._is_fixplatz(sp):
                 sp.move_to(DRAW_X, DRAW_Y, duration=ANIM_TO_DISC)
                 sp.discard_on_arrive = False
                 sp.to_shuffle_bucket = True
@@ -4392,10 +6162,16 @@ class GameState:
         if kept_on_disc:
             pass
 
-        n_weitere     = min(4, len(self.weitere_optionen_pile))
+        # Zufluss aus der Fernen Zukunft: normalerweise die am Rundenende selbst
+        # gewählten Karten (ferne_picks). Nur wo das Interface nicht aufging –
+        # Tutorial, leerer Stapel – werden wie früher blind vier Karten
+        # nachgeschoben.
+        if ferne_picks is None:
+            n = min(4, len(self.weitere_optionen_pile))
+            ferne_picks = [self.weitere_optionen_pile.pop(0) for _ in range(n)]
+        n_weitere     = len(ferne_picks)
         weitere_start = (disc_start + disc_window + 0.05) if n_discard > 0 else 0.10
-        for j in range(n_weitere):
-            card = self.weitere_optionen_pile.pop(0)
+        for j, card in enumerate(ferne_picks):
             sp = CardSprite(card, WEITERE_X, WEITERE_Y, face_down=True)
             sp.move_to(DRAW_X, DRAW_Y, duration=ANIM_FROM_DRAW,
                        delay=weitere_start + j * 0.10)
@@ -4456,12 +6232,21 @@ class GameState:
         random.shuffle(combined)
         self.draw_pile = combined
         self._sort_liegt_unten()
+        # Rundenstart: der Unerbittliche rückt einen Schritt vor – VOR dem
+        # Nachziehen, damit die neuen Karten sich schon an seiner neuen
+        # Position vorbeischieben.
+        self._unerbittlicher_schritt(1)
         self._cascade_draw()
 
     def _shift_left_to_right(self, delay=0.0):
+        self._verankere_schützer_vor_push(mit_nachziehen=False)
         leftmost = None
         for i in range(SLOT_COUNT):
-            if self.slots[i] is not None:
+            sp = self.slots[i]
+            # Eine Fixplatzkarte wird nie zur wandernden Karte – sie bleibt auf
+            # ihrem Slot (die Wunde, bis der Spieler sie auskuriert; der
+            # Unerbittliche Rächer, bis er von selbst weiterrückt).
+            if sp is not None and not self._is_fixplatz(sp):
                 leftmost = i
                 break
         if leftmost is None:
@@ -4470,10 +6255,16 @@ class GameState:
         self.slots[leftmost] = None
         for i in range(leftmost + 1, SLOT_COUNT):
             current = self.slots[i]
+            if self._is_fixplatz(current):
+                # Fixplatzkarte überspringen, nicht verschieben – Vergiftet
+                # Wunden: die passierte Wunde wird schwarz.
+                if getattr(incoming.card, 'vergiftet_wunden', False) and current is not None:
+                    self._vergifte_wunde(current.card)
+                continue
             if current is None:
                 self.slots[i] = incoming
                 incoming.move_to(SLOT_X[i], SLOT_Y[i], duration=ANIM_SHIFT, delay=delay)
-                eff_thr = 0 if self.erleuchtung_active() else self.slot_wissen_thresholds[i]
+                eff_thr = 0 if self.erleuchtung_active() else self._effective_slot_threshold(i)
                 if self.resources['wissen'] >= eff_thr and incoming.face_down:
                     incoming.start_flip(delay=delay + ANIM_SHIFT * 0.6)
                 return
@@ -4513,6 +6304,8 @@ class GameState:
         """Einfachklick auf Speicherslot: Karte benutzen oder Auswahlmodus starten."""
         if self.is_animating():
             return
+        if self.auto_commit_blocked():
+            return
         sp  = self.storage_slots[idx]
 
         # Ziel-Modi dürfen auch Speicher-Karten anvisieren (sonst sind gespeicherte
@@ -4551,6 +6344,10 @@ class GameState:
                     return
             if card.card_type == CT_RESOURCE:
                 return
+            # Eine Zug-Karte belegt den ganzen Zug – sie duldet keine Mitwähler
+            # (identisch zu click_slot).
+            if getattr(card, 'ganzer_zug', False) and self.selection:
+                return
             if not self.can_pay(self.effective_inputs(card), preview, card=card):
                 return
             if getattr(card, 'benötigt_blutmond', False) and not self._blutmond_visible():
@@ -4559,8 +6356,16 @@ class GameState:
                 return
             if card.name in ('Prophet', 'Großer Seher') and self._schließer_visible():
                 return
+            if getattr(card, 'nutzung_rundenende', False):
+                if self._auto_commit_lethal():
+                    return
             self.selection.append({'kind': 'storage', 'idx': idx, 'card': card})
             self._resolve_card_duals(card)
+            # „X Züge" bestätigt den Zug von selbst – im Speicher genau wie im
+            # normalen Slot. Dass das hier fehlte, war der Grund, warum eine
+            # gespeicherte Zug-Karte nur noch per Leertaste zu spielen war.
+            if getattr(card, 'ganzer_zug', False) or getattr(card, 'nutzung_rundenende', False):
+                self._schedule_auto_commit('storage', idx)
         elif self.storage_active[idx]:
             # Leerer aktiver Slot: Auswahlmodus starten (Karte ablegen)
             self.pending_storage_select = idx
@@ -4598,6 +6403,11 @@ class GameState:
         if target is None:
             return
         self.pending_storage_select = None
+        # Die Karte verlässt ihren Platz – ein für sie vorgemerkter Auto-Commit
+        # ist damit hinfällig (s. _schedule_auto_commit).
+        p = self._auto_commit_pending
+        if p is not None and p['kind'] == source_kind and p['idx'] == source_idx:
+            self.cancel_auto_commit()
 
         if source_kind == 'slot':
             sp = self.slots[source_idx]
@@ -4641,8 +6451,17 @@ class GameState:
         # Ersten freien, aktiven Speicherslot finden (0 vor 1)
         for si in range(2):
             if self.storage_slots[si] is None and self.storage_active[si]:
+                # Der Doppelklick hat den vorgemerkten Auto-Commit eingeholt:
+                # die Karte wandert in den Speicher, statt den Zug zu bestätigen.
+                # Findet sich KEIN freier Slot, bleibt die Vormerkung stehen und
+                # der Zug geht wie gehabt durch.
+                self.cancel_auto_commit()
                 if getattr(sp.card, 'scalable', False):
                     sp.card.uses = sp.card.original_uses
+                # Ein verankerter Schützer, den der Spieler in den Speicher legt,
+                # gibt seinen Fixplatz zurück – er beginnt danach wieder als
+                # gewöhnliche Umlaufkarte.
+                self._entanker_schützer(sp.card)
                 self.selection = [e for e in self.selection
                                   if not (e['kind'] == 'slot' and e['idx'] == idx)]
                 self.slots[idx] = None
@@ -4681,6 +6500,7 @@ class GameState:
             elif fk == 'storage' and self.storage_slots[fi] is None:
                 can_undo = True
             if can_undo:
+                self._release_storage_selection(idx)
                 self.storage_slots[idx] = None
                 self._storage_last_action = None
                 if fk == 'slot':
@@ -4698,7 +6518,23 @@ class GameState:
         # Normales Schieben auf Ablage – braucht Schließer-Sichtbarkeit
         if not self._schließer_visible():
             return
+        self._release_storage_selection(idx)
         self._push_storage_to_discard(idx, _clear_last_action=True)
+
+    def _release_storage_selection(self, idx):
+        """Nimmt die Karte auf Speicherslot idx aus der laufenden Auswahl und
+        stoppt einen für sie vorgemerkten Auto-Commit.
+
+        Nötig, seit eine „X Züge"-Karte im Speicher den Zug selbst bestätigt: der
+        Doppelklick trägt sie fort, während sie schon in `selection` steht – ohne
+        diesen Rückbau bestätigte der Zug gleich darauf eine Karte, die gar nicht
+        mehr auf dem Slot liegt."""
+        if self._auto_commit_pending is not None \
+                and self._auto_commit_pending.get('kind') == 'storage' \
+                and self._auto_commit_pending.get('idx') == idx:
+            self.cancel_auto_commit()
+        self.selection = [e for e in self.selection
+                          if not (e['kind'] == 'storage' and e['idx'] == idx)]
 
     # ── Abreise ───────────────────────────────────────────────────────────────
 

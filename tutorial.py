@@ -1,4 +1,4 @@
-"""Tutorial-Controller: Einführungs-Tutorial (Teil 1 + Teil 2)."""
+"""Tutorial-Controller: Einführungs-Tutorial (alle Kapitel)."""
 
 import math
 import pygame
@@ -12,15 +12,55 @@ from config import (
     WEITERE_X, WEITERE_Y, ARCHIV_X, ARCHIV_Y,
     STORE_X, STORE_Y,
     SLOT_WISSEN_THRESHOLDS,
+    TUT_BOX_TOP, TUT_BOX_BOTTOM,
+    TUT_HIDE_BONUS_CHAPTERS,
 )
+from carddata import WUNDE_HEIL_VORRAT
 
 _TUT_OP_NAME = 'Erstes Ritual'
+
+# Kapitel: (Einsprung-Schritt-ID, Sprachschlüssel der Beschriftung). IDs statt
+# Zahlen, damit ein eingeschobener Schritt nicht jedes Kapitel verschiebt.
+# Kapitelauswahl (kulturspiel.run_tutorial_chapter_select) und Reiter
+# (renderer.draw_tutorial_menu) lesen beide von hier.
+_ALL_CHAPTERS = [
+    ('begruessung',   'tut_kap1'),
+    ('kk_intro',      'tut_kap_karten'),
+    ('t2_setup',      'tut_kap2'),
+    ('flucht_intro',  'tut_kap3'),
+    ('goetter_intro', 'tut_kap4'),      # Bonus
+    ('gefahr_intro',  'tut_kap5'),      # Bonus
+]
+
+# Schritte der beiden Bonuskapitel – inklusive der Weiche 'fork', die ohne sie
+# nichts mehr anzubieten hätte. Sind sie ausgeblendet, hängen die beiden
+# Lesetafeln direkt an der Flucht: das Tutorial endet dort regulär.
+BONUS_STEP_IDS = frozenset((
+    'fork',
+    'goetter_intro', 'gott_lv1', 'gott_lv2_4', 'gott_lv5',
+    'gefahr_intro', 'gefahr_abwehr', 'gefahr_stufen', 'gefahr_pfade',
+    'gefahr_enter', 'gefahr_langfristig', 'gefahr_verdacht',
+    'kaskade_wunde', 'kaskade_schwaeche',
+))
+
+_CHAPTERS = _ALL_CHAPTERS[:4] if TUT_HIDE_BONUS_CHAPTERS else _ALL_CHAPTERS
+CHAPTER_IDS        = [cid for cid, _ in _CHAPTERS]
+CHAPTER_LABEL_KEYS = [key for _, key in _CHAPTERS]
 
 # advance-Werte je Schritt:
 #   'dismiss'                → nur Space/Enter beendet den Schritt
 #   ('dismiss_or', callable) → Space/Enter ODER Bedingung
 #   callable                 → nur Bedingung (kein manueller Dismiss)
 # Optionale Schritt-Felder:
+#   id         (str)           → Name des Schritts; EINZIGE Art, einen Schritt
+#                                anzusprechen (Kapitelsprung, Sonderlogik).
+#                                Reihenfolge und Zahl der Schritte dürfen sich
+#                                dadurch ändern, ohne dass Code nachgezogen
+#                                werden muss.
+#   allow                      → welche Spielaktionen der Schritt durchlässt
+#                                (s. allows_action): fehlt = gar keine,
+#                                'all' = alle, Tupel = genau diese,
+#                                callable(gs, action) = Sonderfall.
 #   on_enter   (Method-Name str) → einmaliger Effekt beim Erreichen des Schritts
 #   silent: True               → kein Popup, kein Highlight (z.B. stilles Warten)
 
@@ -38,6 +78,9 @@ class TutorialController:
         # popup_dismissible: Leertaste blendet die Textbox aus, ohne den
         # Schritt zu beenden (Schritt wartet auf seine eigene Bedingung).
         self._popup_hidden = False
+
+        # Schriftgrade der Textbox – einmal gebaut, s. _popup_fonts.
+        self._popup_font_cache = None
 
         self._new_game_requested = False
         self._new_game_btn_rect  = None
@@ -60,10 +103,26 @@ class TutorialController:
         self._god_lv5_seen = False
 
         self._steps = self._build_steps()
-        if start_step > 0:
+        if TUT_HIDE_BONUS_CHAPTERS:
+            self._steps = [s for s in self._steps
+                           if s.get('id') not in BONUS_STEP_IDS]
+        self._index = {s['id']: i for i, s in enumerate(self._steps) if s.get('id')}
+        if start_step:
             self.jump_to_step(start_step)
 
+    def _resolve(self, step):
+        """Schritt-ID oder Index → Index. Unbekannte ID = Anfang (nie Absturz)."""
+        if isinstance(step, str):
+            return self._index.get(step, 0)
+        return step
+
+    def _at(self, *ids):
+        """True, wenn der aktuelle Schritt einer der genannten ist."""
+        cur = self._steps[self._step].get('id') if self._step < len(self._steps) else None
+        return cur in ids
+
     def jump_to_step(self, n):
+        n = self._resolve(n)
         self._step         = n
         self._popup_hidden = False
         self._win_timer    = 0.0
@@ -75,321 +134,527 @@ class TutorialController:
     # ── Schritt-Definitionen ─────────────────────────────────────────────────
 
     def _build_steps(self):
+        # Lokal wie die übrigen Spielmodul-Importe hier: der Controller wird
+        # erst zur Laufzeit gebaut, und der Tauschpreis soll aus derselben
+        # Quelle kommen wie Kosten und Preisschild.
+        from gamestate import GameState
         return [
-            # ── Teil 1 ──
-            # 0 – Begrüßung
-            {'text':    T('tut_s0_text'),
+            # ── Kapitel 1: Grundlagen ────────────────────────────────────────
+            {'id':        'begruessung',
+             'text':      T('tut_s0_text'),
              'highlight': None,
              'advance':   'dismiss',
              'hint':      T('tut_hint_weiter')},
 
-            # 1 – Ressourcen-Übersicht
-            {'text':    T('tut_s1_text'),
+            {'id':        'ressourcen',
+             'text':      T('tut_s1_text'),
              'highlight': 'resources_hud',
              'advance':   'dismiss',
              'hint':      T('tut_hint_weiter')},
 
-            # 2 – Nachziehstapel
-            {'text':    T('tut_s2_text'),
+            {'id':        'nachzieh',
+             'text':      T('tut_s2_text'),
              'highlight': 'draw_pile',
              'advance':   'dismiss',
              'hint':      T('tut_hint_weiter')},
 
-            # 3 – Slots
-            {'text':    T('tut_s3_text'),
+            {'id':        'slots',
+             'text':      T('tut_s3_text'),
              'highlight': 'slots_all',
              'advance':   'dismiss',
              'hint':      T('tut_hint_weiter')},
 
-            # 4 – Ablagestapel
-            {'text':    T('tut_s4_text'),
+            {'id':        'ablage',
+             'text':      T('tut_s4_text'),
              'highlight': 'discard_pile',
              'advance':   'dismiss',
              'hint':      T('tut_hint_weiter')},
 
-            # 5 – Wahlkarten (ct_choice) erklären + Demo-Karte einspielen
-            {'text':    T('tut_s_choice1_text'),
+            # Wahlkarten (ct_choice) erklären + Demo-Karte einspielen
+            {'id':        'wahlkarte',
+             'text':      T('tut_s_choice1_text'),
              'highlight': 'choice_card',
              'advance':   'dismiss',
              'hint':      T('tut_hint_weiter'),
              'on_enter':  '_demo_choice'},
 
-            # 6 – INTERAKTIV: eine Hälfte der Wahlkarte wählen. Bedingung OHNE
-            #     face_down-Check: eine noch flippende Wahlkarte ist weiterhin
-            #     CT_CHOICE → kein vorzeitiges Advancen, erst beim Auflösen.
-            {'text':    T('tut_s_choice2_text'),
+            # INTERAKTIV: eine Hälfte der Wahlkarte wählen. Bedingung OHNE
+            # face_down-Check: eine noch flippende Wahlkarte ist weiterhin
+            # CT_CHOICE → kein vorzeitiges Advancen, erst beim Auflösen.
+            {'id':        'wahlkarte_klick',
+             'text':      T('tut_s_choice2_text'),
              'highlight': 'choice_card',
-             'advance':   lambda gs, ctx: not any(
+             'allow':     ('click',),
+             'advance': lambda gs, ctx: not any(
                  sp is not None and sp.card.card_type == CT_CHOICE
                  for sp in gs.slots),
              'hint':      T('tut_hint_choice_klick')},
 
-            # 7 – LEERTASTE üben, bis der Schließer auftaucht
-            {'text':    T('tut_s5_text'),
+            # LEERTASTE üben, bis der Schließer auftaucht
+            {'id':        'leertaste',
+             'text':      T('tut_s5_text'),
              'highlight': 'draw_pile',
-             'advance':   lambda gs, ctx: any(
+             'allow':     ('space',),
+             'advance': lambda gs, ctx: any(
                  sp is not None and not sp.face_down
                  and getattr(sp.card, 'schließer', False)
                  for sp in gs.slots),
              'hint':      T('tut_hint_karten_ziehen')},
 
-            # 8 – ENTER erklären
-            {'text':    T('tut_s6_text'),
+            {'id':        'enter',
+             'text':      T('tut_s6_text'),
              'highlight': 'draw_pile',
+             'allow':     ('enter',),
              'advance':   lambda gs, ctx: ctx.get('enter_pressed'),
              'hint':      T('tut_hint_runde_beenden')},
 
-            # 9 – Optionskarte auswählen
-            {'text':    T('tut_s7_text'),
+            {'id':        'option_waehlen',
+             'text':      T('tut_s7_text'),
              'highlight': 'first_option',
+             'allow':     ('click',),
              'advance':   lambda gs, ctx: bool(gs.selection),
              'hint':      T('tut_hint_op_klick')},
 
-            # 10 – Spacebar erklären
-            {'text':    T('tut_s8_text'),
+            {'id':        'zug_bestaetigen',
+             'text':      T('tut_s8_text'),
              'highlight': None,
+             'allow':     'all',
              'advance':   lambda gs, ctx: ctx.get('space_commit'),
              'hint':      T('tut_hint_zug_best')},
 
-            # 11 – Freies-Spiel-Popup
-            {'text':    T('tut_s9_text'),
+            {'id':        'freies_spiel',
+             'text':      T('tut_s9_text'),
              'highlight': None,
+             'allow':     'all',
              'advance':   'dismiss',
              'hint':      T('tut_hint_schliessen')},
 
-            # 12 – Stilles Warten auf 2 Reliquien
-            {'silent':   True,
-             'advance':  lambda gs, ctx: gs.resources.get('reliquie', 0) >= 2},
+            # Stilles Warten auf 2 Reliquien
+            {'id':        'warte_reliquien',
+             'silent':    True,
+             'allow':     'all',
+             'advance':   lambda gs, ctx: gs.resources.get('reliquie', 0) >= 2},
 
-            # 13 – Teil-1-Abschluss-Popup
-            {'text':    T('tut_s11_text'),
+            {'id':        'teil1_ende',
+             'text':      T('tut_s11_text'),
+             'highlight': None,
+             'advance':   'dismiss',
+             'hint':      T('tut_hint_kartenkunde')},
+
+            # ── Kapitel 2: Kartenkunde ───────────────────────────────────────
+            # Leeres Feld, je Schritt eine Demokarte für genau ein Element der
+            # Kartenanatomie. Nur die letzten beiden Schritte sind interaktiv.
+            {'id':        'kk_intro',
+             'text':      T('tut_kk_intro_text'),
+             'highlight': 'demo_cards_all',
+             'advance':   'dismiss',
+             'hint':      T('tut_hint_weiter'),
+             'on_enter':  '_kk_setup'},
+
+            {'id':        'kk_edukt',
+             'text':      T('tut_kk_edukt_text'),
+             'highlight': 'demo_cards_all',
+             'advance':   'dismiss',
+             'hint':      T('tut_hint_weiter')},
+
+            {'id':        'kk_recyc',
+             'text':      T('tut_kk_recyc_text'),
+             'highlight': 'demo_cards_all',
+             'advance':   'dismiss',
+             'hint':      T('tut_hint_weiter'),
+             'on_enter':  '_kk_recyc'},
+
+            {'id':        'kk_mittellinie',
+             'text':      T('tut_kk_mittellinie_text'),
+             'highlight': 'demo_cards_all',
+             'advance':   'dismiss',
+             'hint':      T('tut_hint_weiter'),
+             'on_enter':  '_kk_mittellinie'},
+
+            # Wissen steigt → der rote Ring schließt sich vor den Augen des
+            # Spielers. Dafür ein eigener Schritt statt einer Textzeile mehr.
+            {'id':        'kk_wissen',
+             'text':      T('tut_kk_wissen_text'),
+             'highlight': 'demo_cards_all',
+             'advance':   'dismiss',
+             'hint':      T('tut_hint_weiter'),
+             'on_enter':  '_kk_wissen_erfuellen'},
+
+            {'id':        'kk_ausgaenge',
+             'text':      T('tut_kk_ausgaenge_text'),
+             'highlight': 'demo_cards_all',
+             'advance':   'dismiss',
+             'hint':      T('tut_hint_weiter'),
+             'on_enter':  '_kk_ausgaenge'},
+
+            {'id':        'kk_chips',
+             'text':      T('tut_kk_chips_text'),
+             'highlight': 'demo_cards_all',
+             'advance':   'dismiss',
+             'hint':      T('tut_hint_weiter')},
+
+            {'id':        'kk_zuege',
+             'text':      T('tut_kk_zuege_text'),
+             'highlight': 'demo_cards_all',
+             'advance':   'dismiss',
+             'hint':      T('tut_hint_weiter'),
+             'on_enter':  '_kk_zuege'},
+
+            {'id':        'kk_effekte',
+             'text':      T('tut_kk_effekte_text'),
+             'highlight': 'demo_cards_all',
+             'advance':   'dismiss',
+             'hint':      T('tut_hint_weiter'),
+             'on_enter':  '_kk_effekte'},
+
+            {'id':        'kk_dual',
+             'text':      T('tut_kk_dual_text'),
+             'highlight': 'demo_cards_all',
+             'advance':   'dismiss',
+             'hint':      T('tut_hint_weiter'),
+             'on_enter':  '_kk_dual'},
+
+            # INTERAKTIV: Tauschgriff. Der Schritt startet mit GENAU dem
+            # Tauschpreis an Kontakten (_kk_tausch), „Kontakte weg" ist damit
+            # ein sicheres Zeichen für den Tausch. Beides hängt an
+            # GameState.SWAP_KONTAKT_KOSTEN – ein anderer Preis darf das
+            # Kapitel nicht in einen unlösbaren Schritt verwandeln.
+            {'id':        'kk_tausch',
+             'text':      T('tut_kk_tausch_text', k=GameState.SWAP_KONTAKT_KOSTEN),
+             'highlight': None,
+             'allow':     ('click',),
+             'advance': lambda gs, ctx: (gs.resources.get('kontakt', 0)
+                                         < gs.SWAP_KONTAKT_KOSTEN),
+             'hint':      T('tut_hint_tausch_klick'),
+             'on_enter':  '_kk_tausch'},
+
+            # INTERAKTIV: Jobkarte wählen. WahlWirdZu ersetzt sie in-place, der
+            # Kartenname wechselt also auf den gewählten Beruf.
+            # Sie trägt KEIN zuege_N, läuft also über die normale Auswahl:
+            # Klick allein reicht nicht, die Leertaste muss den Zug bestätigen.
+            {'id':        'kk_job',
+             'text':      T('tut_kk_job_text'),
+             'highlight': 'demo_cards_all',
+             'allow':     ('click', 'space'),
+             'advance': lambda gs, ctx: not any(
+                 sp is not None and sp.card.name == 'Mein täglich Brot?'
+                 for sp in gs.slots),
+             'hint':      T('tut_hint_job_klick'),
+             'on_enter':  '_kk_job'},
+
+            {'id':        'kk_ende',
+             'text':      T('tut_kk_ende_text'),
              'highlight': None,
              'advance':   'dismiss',
              'hint':      T('tut_hint_teil2')},
 
-            # ── Teil 2 ──
-            # 14 – Übergangs-Setup
-            {'text':    T('tut_s12_text'),
+            # ── Kapitel 3: Ressourcen & Speicher ─────────────────────────────
+            {'id':        't2_setup',
+             'text':      T('tut_s12_text'),
              'highlight': None,
              'advance':   'dismiss',
              'hint':      T('tut_hint_weiter'),
              'on_enter':  '_rebuild_for_teil2'},
 
-            # 15 – Normale Ressourcenkarte
-            {'text':    T('tut_s13_text'),
+            {'id':        't2_res_normal',
+             'text':      T('tut_s13_text'),
              'highlight': 'resource_cards',
              'advance':   'dismiss',
              'hint':      T('tut_hint_weiter'),
              'on_enter':  '_demo_normal_resource'},
 
-            # 16 – Flags allgemein
-            {'text':    T('tut_s14_text'),
-             'highlight': 'resource_cards',
-             'advance':   'dismiss',
-             'hint':      T('tut_hint_weiter')},
-
-            # 17 – Unendlich-Ressourcenkarte
-            {'text':    T('tut_s15_text'),
+            {'id':        't2_res_infinite',
+             'text':      T('tut_s15_text'),
              'highlight': 'infinite_resource',
              'advance':   'dismiss',
              'hint':      T('tut_hint_weiter'),
              'on_enter':  '_demo_infinite_resource'},
 
-            # 18 – Weitere-Optionen-Stapel erscheint
-            {'text':    T('tut_s16_text'),
+            {'id':        't2_weitere',
+             'text':      T('tut_s16_text'),
              'highlight': 'weitere_pile',
              'advance':   'dismiss',
              'hint':      T('tut_hint_weiter'),
              'on_enter':  '_reveal_weitere'},
 
-            # 19 – 3 Kultisten sammeln
-            {'text':    T('tut_s17_text'),
+            {'id':        't2_kultisten',
+             'text':      T('tut_s17_text'),
              'highlight': None,
              'advance':   'dismiss',
              'hint':      T('tut_hint_weiter')},
 
-            # 20 – Auf Weitere klicken
-            {'text':    T('tut_s18_text'),
+            # Klick auf die Ferne Zukunft; Leertaste nur, solange die Kultisten
+            # noch fehlen (sonst schöbe man den bezahlten Blick weg).
+            {'id':        't2_weitere_klick',
+             'text':      T('tut_s18_text'),
              'highlight': 'weitere_pile',
+             'allow': lambda gs, action: (
+                 action == 'click'
+                 or (action == 'space'
+                     and gs.resources.get('kultist', 0) < gs.FERNE_BLICK_KULTISTEN)),
              'advance':   lambda gs, ctx: gs.weitere_viewing is not None,
              'hint':      T('tut_hint_weitere_schieben')},
 
-            # 21 – Im Weitere-Viewing
-            {'text':    T('tut_s19_text'),
+            {'id':        't2_weitere_blick',
+             'text':      T('tut_s19_text'),
              'highlight': None,
+             'allow':     'all',
              'advance':   lambda gs, ctx: gs.weitere_viewing is None,
              'popup_dismissible': True,
              'hint':      T('tut_hint_popup_blendet')},
 
-            # 22 – Nach dem Viewing
-            {'text':    T('tut_s20_text'),
+            {'id':        't2_nach_blick',
+             'text':      T('tut_s20_text'),
              'highlight': 'discard_pile',
              'advance':   'dismiss',
              'hint':      T('tut_hint_weiter')},
 
-            # 23 – Archiv
-            {'text':    T('tut_s21_text'),
+            {'id':        't2_archiv',
+             'text':      T('tut_s21_text'),
              'highlight': 'archiv_pile_hl',
              'advance':   'dismiss',
              'hint':      T('tut_hint_weiter'),
              'on_enter':  '_reveal_archiv'},
 
-            # 24 – Rückholen via Kontakte
-            {'text':    T('tut_s22_text'),
+            {'id':        't2_archiv_kontakt',
+             'text':      T('tut_s22_text'),
              'highlight': 'archiv_pile_hl',
              'advance':   'dismiss',
              'hint':      T('tut_hint_weiter')},
 
-            # 25 – Speicherslots erscheinen
-            {'text':    T('tut_s23_text'),
+            # INTERAKTIV: das Archiv einmal wirklich öffnen (Setup füllt es).
+            {'id':        't2_archiv_demo',
+             'text':      T('tut_archiv_demo_text'),
+             'highlight': 'archiv_pile_hl',
+             'allow':     ('click',),
+             'advance':   lambda gs, ctx: gs.archiv_viewing is not None,
+             'hint':      T('tut_hint_archiv_klick'),
+             'on_enter':  '_setup_archiv_demo'},
+
+            {'id':        't2_archiv_overlay',
+             'text':      T('tut_archiv_overlay_text'),
+             'highlight': None,
+             'allow':     'all',
+             'advance':   lambda gs, ctx: gs.archiv_viewing is None,
+             'popup_dismissible': True,
+             'hint':      T('tut_hint_archiv_waehlen')},
+
+            # INTERAKTIV: die echte Rundenende-Wahl der Fernen Zukunft. Sie ist
+            # im Tutorial sonst abgeschaltet (tutorial_no_ferne_wahl).
+            {'id':        't2_ferne_intro',
+             'text':      T('tut_ferne_wahl_intro_text'),
+             'highlight': 'draw_pile',
+             'allow':     ('enter',),
+             'advance':   lambda gs, ctx: gs.ferne_wahl is not None,
+             'hint':      T('tut_hint_enter_rundenende'),
+             'on_enter':  '_setup_ferne_wahl_demo'},
+
+            {'id':        't2_ferne_overlay',
+             'text':      T('tut_ferne_wahl_overlay_text'),
+             'highlight': None,
+             'allow':     'all',
+             'advance':   lambda gs, ctx: gs.ferne_wahl is None,
+             'popup_dismissible': True,
+             'hint':      T('tut_hint_ferne_waehlen')},
+
+            {'id':        't2_speicher',
+             'text':      T('tut_s23_text'),
              'highlight': 'storage',
              'advance':   'dismiss',
              'hint':      T('tut_hint_weiter'),
              'on_enter':  '_reveal_storage'},
 
-            # 26 – Wissen-/Geld-Anforderungen
-            {'text':    T('tut_s24_text'),
+            {'id':        't2_wissen_req',
+             'text':      T('tut_s24_text'),
              'highlight': None,
              'advance':   'dismiss',
              'hint':      T('tut_hint_weiter'),
              'on_enter':  '_activate_real_thresholds'},
 
-            # 27 – Bedienung erklären
-            {'text':    T('tut_s25_text'),
+            {'id':        't2_speicher_bedienung',
+             'text':      T('tut_s25_text'),
              'highlight': 'storage',
              'advance':   'dismiss',
              'hint':      T('tut_hint_weiter')},
 
-            # 28 – Großes Kultopfer erscheint verdeckt
-            {'text':    T('tut_s26_text'),
+            {'id':        't2_kultopfer_warten',
+             'text':      T('tut_s26_text'),
              'highlight': None,
-             'advance':   lambda gs, ctx: any(
+             'allow':     ('space',),
+             'advance': lambda gs, ctx: any(
                  sp is not None and not sp.face_down
                  and sp.card.name == 'Großes Kultopfer'
                  for sp in gs.slots),
              'hint':      T('tut_hint_weiterschieben'),
              'on_enter':  '_setup_kultopfer_demo'},
 
-            # 29 – Kultopfer sichtbar → speichern!
-            {'text':    T('tut_s27_text'),
+            # Keine Leertaste: sonst rutscht das Kultopfer wieder heraus.
+            {'id':        't2_kultopfer_speichern',
+             'text':      T('tut_s27_text'),
              'highlight': 'storage',
-             'advance':   lambda gs, ctx: any(
+             'allow':     ('click',),
+             'advance': lambda gs, ctx: any(
                  s is not None and s.card.name == 'Großes Kultopfer'
                  for s in gs.storage_slots),
              'hint':      T('tut_hint_kultopfer')},
 
-            # 30 – Speicher-Karte benutzen oder wegschieben
-            {'text':    T('tut_s28_text'),
+            {'id':        't2_speicher_leeren',
+             'text':      T('tut_s28_text'),
              'highlight': 'storage',
+             'allow':     'all',
              'advance':   lambda gs, ctx: all(s is None for s in gs.storage_slots),
              'hint':      T('tut_hint_karte_nutzen')},
 
-            # 31 – Teil-2-Abschluss
-            {'text':    T('tut_s29_text'),
+            {'id':        't2_ende',
+             'text':      T('tut_s29_text'),
              'highlight': None,
              'advance':   'dismiss',
              'hint':      T('tut_hint_teil3')},
 
-            # ── Teil 3: Abreise ──
-            # 32 – Einführung Abreise
-            {'text':    T('tut_s30_text'),
+            # ── Kapitel 4: Die Flucht ────────────────────────────────────────
+            {'id':        'flucht_intro',
+             'text':      T('tut_s30_text'),
              'highlight': None,
              'advance':   'dismiss',
              'hint':      T('tut_hint_weiter'),
              'on_enter':  '_setup_abreise_section'},
 
-            # 33 – Spieler soll Abreise starten
-            {'text':    T('tut_s31_text'),
+            {'id':        'flucht_start',
+             'text':      T('tut_s31_text'),
              'highlight': None,
+             'allow':     'all',
              'advance':   lambda gs, ctx: gs.abreise_mode == 'packing',
              'popup_dismissible': True,
              'hint':      T('tut_hint_abreise')},
 
-            # 34 – Freies Spiel bis Sieg
-            {'silent':   True,
-             'advance':  'game_won_delayed'},
+            # Freies Spiel bis zum Sieg
+            {'id':        'flucht_frei',
+             'silent':    True,
+             'allow':     'all',
+             'advance':   'game_won_delayed'},
 
-            # ── Bonus 1: Götteroptionen ──
-            # 35 – Weichenstellung
-            {'text':    T('tut_s33_text'),
+            # ── Kapitel 5: Götteroptionen ────────────────────────────────────
+            {'id':        'fork',
+             'text':      T('tut_s33_text'),
              'highlight': None,
              'advance':   'dismiss',
              'hint':      T('tut_hint_fortsetzen')},
 
-            # 36 – Übergang nach Sieg
-            {'text':    T('tut_s34_text'),
+            {'id':        'goetter_intro',
+             'text':      T('tut_s34_text'),
              'highlight': None,
              'advance':   'dismiss',
              'hint':      T('tut_hint_weiter'),
              'on_enter':  '_setup_post_abreise_section'},
 
-            # 37 – INTERAKTIV: Stufe 1 (besonders: kein Umlauf) nutzen
-            {'text':    T('tut_s35_text'),
+            # INTERAKTIV: Stufe 1 (besonders: kein Umlauf) nutzen
+            {'id':        'gott_lv1',
+             'text':      T('tut_s35_text'),
              'highlight': 'god_card',
+             'allow':     ('space', 'click'),
              'advance':   lambda gs, ctx: gs.god_levels.get('geld', 1) >= 2,
              'hint':      T('tut_hint_gott_klick'),
              'on_enter':  '_setup_god_demo'},
 
-            # 38 – INTERAKTIV: Stufen 2–4 (normal: Umlauf) bis Stufe 5 steigern
-            {'text':    T('tut_s36_text'),
+            # INTERAKTIV: Stufen 2–4 (normal: Umlauf) bis Stufe 5 steigern
+            {'id':        'gott_lv2_4',
+             'text':      T('tut_s36_text'),
              'highlight': 'god_card',
+             'allow':     ('space', 'click'),
              'advance':   lambda gs, ctx: gs.god_levels.get('geld', 1) >= 5,
              'hint':      T('tut_hint_gott_steigern')},
 
-            # 39 – INTERAKTIV: Stufe 5 (besonders: einmalig) beschwören
-            {'text':    T('tut_s37_text'),
+            # INTERAKTIV: Stufe 5 (besonders: einmalig) beschwören
+            {'id':        'gott_lv5',
+             'text':      T('tut_s37_text'),
              'highlight': 'god_card',
+             'allow':     ('space', 'click'),
              'advance':   lambda gs, ctx: self._god_lv5_used(gs),
              'hint':      T('tut_hint_gott_klick'),
              'on_enter':  '_arm_god_lv5'},
 
-            # ── Bonus 2: Gefahren ──
-            # 40 – Gefahrkarte erscheint
-            {'text':    T('tut_s38_text'),
+            # ── Kapitel 6: Gefahren ──────────────────────────────────────────
+            {'id':        'gefahr_intro',
+             'text':      T('tut_s38_text'),
              'highlight': 'danger_card',
              'advance':   'dismiss',
              'hint':      T('tut_hint_weiter'),
              'on_enter':  '_setup_danger_demo'},
 
-            # 41 – INTERAKTIV: Gier abwehren
-            {'text':    T('tut_s39_text'),
+            # INTERAKTIV: Gier abwehren
+            {'id':        'gefahr_abwehr',
+             'text':      T('tut_s39_text'),
              'highlight': 'danger_card',
+             'allow':     ('space', 'click'),
              'advance':   lambda gs, ctx: gs.resources.get('geld', 0) < 5,
              'hint':      T('tut_hint_gier_klick')},
 
-            # 42 – Nach Abwehr: Stufen + tödlich
-            {'text':    T('tut_s40_text'),
+            {'id':        'gefahr_stufen',
+             'text':      T('tut_s40_text'),
              'highlight': 'discard_pile',
              'advance':   'dismiss',
              'hint':      T('tut_hint_weiter')},
 
-            # 43 – Zwei Upgrade-Pfade
-            {'text':    T('tut_s41_text'),
+            {'id':        'gefahr_pfade',
+             'text':      T('tut_s41_text'),
              'highlight': None,
              'advance':   'dismiss',
              'hint':      T('tut_hint_weiter')},
 
-            # 44 – ENTER-Trick
-            {'text':    T('tut_s42_text'),
+            {'id':        'gefahr_enter',
+             'text':      T('tut_s42_text'),
              'highlight': 'draw_pile',
+             'allow':     ('enter',),
              'advance':   lambda gs, ctx: ctx.get('enter_pressed'),
              'hint':      T('tut_hint_enter_demo'),
              'on_enter':  '_setup_enter_demo'},
 
-            # 45 – Langfristig + Schwierigkeit
-            {'text':    T('tut_s43_text'),
+            {'id':        'gefahr_langfristig',
+             'text':      T('tut_s43_text'),
              'highlight': None,
              'advance':   'dismiss',
              'hint':      T('tut_hint_weiter')},
 
-            # 46 – Verdacht + Polizei
-            {'text':    T('tut_s44_text'),
+            # Die Polizei tötet in beiden Kampagnen erst auf Stufe 5 – es gibt
+            # deshalb nur noch eine Fassung dieses Textes.
+            {'id':        'gefahr_verdacht',
+             'text':      T('tut_s44_text'),
              'highlight': None,
              'advance':   'dismiss',
              'hint':      T('tut_hint_weiter')},
 
-            # 47 – Schluss
-            {'text':    T('tut_s45_text'),
+            # INTERAKTIV: Wunde auskurieren (den Vorrat dafür gibt das Setup)
+            {'id':        'kaskade_wunde',
+             'text':      T('tut_wunde_text', n=WUNDE_HEIL_VORRAT),
+             'highlight': 'wunde_card',
+             'allow':     ('click',),
+             'advance':   lambda gs, ctx: not gs._wunden_im_spiel(),
+             'hint':      T('tut_hint_wunde_heilen'),
+             'on_enter':  '_setup_wunden_demo'},
+
+            {'id':        'kaskade_schwaeche',
+             'text':      T('tut_schwaeche_text'),
+             'highlight': 'demo_cards_all',
+             'advance':   'dismiss',
+             'hint':      T('tut_hint_weiter'),
+             'on_enter':  '_setup_schwaeche_demo'},
+
+            # ── Lesetafel: alles, was das Tutorial nur nennt ─────────────────
+            {'id':        'lesetafel_1',
+             'text':      T('tut_lesetafel1_text'),
+             'highlight': None,
+             'advance':   'dismiss',
+             'hint':      T('tut_hint_weiter'),
+             'on_enter':  '_setup_lesetafel'},
+
+            {'id':        'lesetafel_2',
+             'text':      T('tut_lesetafel2_text'),
+             'highlight': None,
+             'advance':   'dismiss',
+             'hint':      T('tut_hint_weiter')},
+
+            {'id':        'schluss',
+             'text':      T('tut_s45_text'),
              'highlight': None,
              'advance':   'dismiss',
              'hint':      T('tut_hint_verlassen')},
@@ -414,13 +679,155 @@ class TutorialController:
     # ── on_enter-Aktionen ────────────────────────────────────────────────────
 
     def _demo_choice(self, gs):
-        """Spielt eine WAHLKARTE (ct_choice) oben auf den Nachziehstapel und
-        kaskadiert sie ins (noch leere) Feld – die erste Karte, die der Spieler
-        kennenlernt. Klickt er später eine Hälfte, wird daraus die echte Option."""
-        from cards import make_choice_card
-        ch = make_choice_card('Großeinkauf', 'Marktstand')
-        gs.draw_pile.insert(0, ch)
+        """Spielt die Demo-WAHLKARTE (Paar 0 aus TUTORIAL_CHOICE_PAIRS) oben auf
+        den Nachziehstapel und kaskadiert sie ins (noch leere) Feld – die erste
+        Karte, die der Spieler kennenlernt. Klickt er später eine Hälfte, wird
+        daraus die echte Option.
+
+        Der Rest des Startdecks besteht ebenfalls aus Wahlkarten (s.
+        gamestate._init_tutorial_deck): eine einzelne Wahlkarte zwischen lauter
+        Einzeloptionen sähe aus wie eine Ausnahme, dabei ist sie die Regel."""
+        from cards import make_tutorial_choice
+        gs.draw_pile.insert(0, make_tutorial_choice(0))
         gs._cascade_draw()
+
+    # ── Kapitel 2: Kartenkunde ───────────────────────────────────────────────
+    #
+    # Alle Karten dieses Kapitels sind Anschauungsmaterial: sie liegen offen im
+    # Feld und werden (bis auf die letzten beiden Schritte) nie benutzt. Jeder
+    # Schritt räumt vorher ab, damit immer nur das im Feld liegt, wovon der Text
+    # gerade spricht.
+
+    def _kk_karten(self, gs, *karten):
+        """Feld leeren und genau diese Karten hineinlegen. Sie kommen über den
+        Nachziehstapel herein, damit Einlauf und Flip exakt so laufen wie im
+        echten Spiel."""
+        self._clear_field_for_bonus(gs)
+        gs.draw_pile = list(karten)
+        for _ in karten:
+            gs._cascade_draw()
+
+    def _kk_setup(self, gs):
+        """Kapitelstart: aufgeräumtes Feld, ruhige Ressourcenlage, eine ganz
+        gewöhnliche Optionskarte. Die Wissensschwellen der Slots bleiben aus –
+        hier geht es um die Karte selbst, nicht um verdeckte Reihen."""
+        from cards import Card
+        gs.schutz_info_sprite     = None
+        gs.tutorial_no_danger     = True
+        gs.tutorial_hide_storage  = True
+        gs.tutorial_hide_weitere  = True
+        gs.tutorial_hide_archiv   = True
+        gs.tutorial_hide_abreise  = True
+        gs.slot_wissen_thresholds = [0] * len(gs.slots)
+        gs.resources.update({'geld': 8, 'vorrat': 8, 'kultist': 4, 'wissen': 6,
+                             'kontakt': 0, 'verdacht': 0, 'reliquie': 0})
+        self._kk_karten(gs, Card(
+            CT_OPTION, 'Ritualvorbereitungen',
+            [('geld', 2, False)],
+            [('kultist', 2, False), ('wissen', 2, False)], uses=1))
+
+    def _kk_recyc(self, gs):
+        """Zwei Karten mit Recycling-Kreisen: einmal im Edukt (die Ressource
+        kommt als Karte zurück), einmal im Produkt (auf sie muss man warten)."""
+        from cards import Card
+        self._kk_karten(
+            gs,
+            Card(CT_OPTION, 'Leihgabe',
+                 [('vorrat', 2, True)], [('kontakt', 2, False)], uses=1),
+            Card(CT_OPTION, 'Abschrift',
+                 [('geld', 2, False)], [('wissen', 2, True)], uses=1))
+
+    def _kk_mittellinie(self, gs):
+        """Karte mit Wissens-VORAUSSETZUNG. Wissen steht bewusst zu niedrig –
+        der Ring auf der Mittellinie ist rot, die Karte gesperrt."""
+        from cards import Card
+        gs.resources['wissen'] = 1
+        self._kk_karten(gs, Card(
+            CT_OPTION, 'Verbotene Handschrift',
+            [('wissen', 3, 'req'), ('geld', 2, False)],
+            [('reliquie', 1, False)], uses=1))
+
+    def _kk_wissen_erfuellen(self, gs):
+        """Dieselbe Karte, nur mehr Wissen: der Ring schließt sich sichtbar.
+        Räumt deshalb NICHT ab."""
+        gs.resources['wissen'] = 5
+
+    def _kk_ausgaenge(self, gs):
+        """Drei Karten, drei Ausgangspaare: gewöhnliche Option (Ablage /
+        Archiv), Umlaufkarte (immer Ablage) und einmalige Karte (zerstört).
+        Das vierte Symbol – ERSETZT – trägt die Jobkarte am Kapitelende."""
+        from cards import Card
+        self._kk_karten(
+            gs,
+            Card(CT_OPTION, 'Marktstand',
+                 [('geld', 1, False)], [('vorrat', 2, False)], uses=1),
+            Card(CT_OPTION, 'Wachhabender Bruder',
+                 [('vorrat', 1, False)], [('kultist', 1, False)], uses=1,
+                 flags={'bleibt_im_umlauf'}),
+            # 7 Vorrat für 1 Reliquie = Edge 1,10, also der reguläre
+            # Reliquienkurs. Die Karten dieses Kapitels werden gelesen, nicht
+            # gespielt – sie dürfen deshalb keine Fantasiepreise zeigen.
+            Card(CT_OPTION, 'Letzte Rücklage',
+                 [('vorrat', 7, False)], [('reliquie', 1, False)], uses=1,
+                 flags={'einmalig'}))
+
+    def _kk_zuege(self, gs):
+        """Karte, die drei Züge kostet – die Effektzeile unten nennt die Zahl."""
+        from cards import Card
+        self._kk_karten(gs, Card(
+            CT_OPTION, 'Wochenlange Vorarbeit',
+            [('geld', 1, False)], [('wissen', 3, False)], uses=1,
+            flags={'zuege_3'}))
+
+    def _kk_effekte(self, gs):
+        """Die Tutorial-Operation: ihre Folgekarten stehen als Effektzeile
+        unten auf der Karte – und deren Kartennamen sind hoverbar
+        (Projektionskette)."""
+        from cards import make_insert_card
+        self._kk_karten(gs, make_insert_card('tut_operation_start'))
+
+    def _kk_dual(self, gs):
+        """Zwei Doppelressourcen: eine gewöhnliche (frei aufteilbare Zahlung)
+        und eine mit Schwellenseite (besitzen statt zahlen).
+
+        Mengen nach der MIN-Regel gerechnet (der Spieler zahlt in der
+        billigeren Seite), damit beide auf dem regulären Reliquienkurs liegen:
+        5 × min(Geld, Kontakt) = 5 → Edge 1,00 ·
+        7 × min(Schwelle, Vorrat) = 4,55 → Edge 1,10."""
+        from cards import Card
+        self._kk_karten(
+            gs,
+            Card(CT_OPTION, 'Schutzgeld',
+                 [(('geld', 'kontakt'), 5, False)],
+                 [('reliquie', 1, False)], uses=1),
+            Card(CT_OPTION, 'Aus dem Gedächtnis',
+                 [(('wissensschwelle', 'vorrat'), 7, False)],
+                 [('reliquie', 1, False)], uses=1))
+
+    def _kk_tausch(self, gs):
+        """Volles Feld + genau EIN Tauschpreis an Kontakten: der Spieler soll
+        einen Tauschgriff ziehen. Die Karten sind absichtlich verschieden,
+        damit man den Tausch auch sieht."""
+        from cards import Card
+        namen = [('Botengang',   'geld',     2), ('Feldarbeit',  'vorrat',  3),
+                 ('Almosenkorb', 'vorrat',   2), ('Nachtwache',  'wissen',  2),
+                 ('Bittgang',    'kontakt',  2), ('Anwerbung',   'kultist', 2),
+                 ('Weihgabe',    'reliquie', 1), ('Versammlung', 'kultist', 3),
+                 ('Kollekte',    'geld',     3), ('Fundus',      'vorrat',  4),
+                 ('Abendgebet',  'wissen',   1), ('Handschlag',  'kontakt', 1)]
+        self._kk_karten(gs, *[
+            Card(CT_OPTION, n, [('geld', 1, False)], [(res, amt, False)], uses=1)
+            for n, res, amt in namen])
+        gs.resources['kontakt'] = gs.SWAP_KONTAKT_KOSTEN
+
+    def _kk_job(self, gs):
+        """Die echte Jobkarte aus dem Grundstock: sie verwandelt sich per
+        Auswahl an Ort und Stelle (WahlWirdZu) – das Ersetzt-Symbol in Aktion."""
+        from cards import resolve_choice_option
+        card = resolve_choice_option('Mein täglich Brot?')
+        if card is None:                      # Karte umbenannt → Kapitel bleibt heil
+            return
+        self._kk_karten(gs, card)
 
     def _rebuild_for_teil2(self, gs):
         """Räumt das Spielfeld auf und baut ein neues Deck für Teil 2."""
@@ -434,9 +841,14 @@ class TutorialController:
         gs._cascade_draw()
 
     def _demo_infinite_resource(self, gs):
-        """Mischt eine ∞×2 Kultist-Karte oben auf und kaskadiert sie."""
+        """Mischt eine ∞×4 Kultist-Karte oben auf und kaskadiert sie.
+
+        Die 4 ist kein Zufall: zusammen mit der Einzelkarte davor ergibt sie
+        genau FERNE_BLICK_KULTISTEN – der Blick in die Ferne Zukunft kostet im
+        Tutorial dasselbe wie im Spiel (s. gamestate._init_tutorial_deck)."""
         from cards import make_resource_card
-        card = make_resource_card('kultist', infinite=True, amount=2)
+        card = make_resource_card('kultist', infinite=True,
+                                  amount=gs.FERNE_BLICK_KULTISTEN - 1)
         gs.draw_pile.insert(0, card)
         gs._cascade_draw()
 
@@ -446,7 +858,7 @@ class TutorialController:
         Karte parallel zur erscheinenden Textbox ins Spielfeld wandert."""
         from cards import Card
         gs.tutorial_hide_archiv = False
-        gs.runde1_info_sprite = None
+        gs.schutz_info_sprite = None
         kultopfer = Card(CT_OPTION, 'Großes Kultopfer',
                          [('kultist', 20, False)],
                          [('reliquie', 7, False)],
@@ -455,7 +867,11 @@ class TutorialController:
         gs._cascade_draw()
 
     def _reveal_weitere(self, gs):
-        """Macht den Weiteren-Stapel sichtbar und füllt ihn mit 5 Demo-Optionen."""
+        """Macht die Ferne Zukunft sichtbar und füllt sie mit Demo-Optionen.
+
+        Es müssen mehr als GameState.FERNE_WAHL_ANZAHL sein, sonst sperrt
+        `kultisten_blick_moeglich` den Stapel (Mischen könnte dann nichts mehr
+        ändern) und das Tutorial käme an Schritt 20 nicht weiter."""
         from cards import Card
         gs.tutorial_hide_weitere = False
         def _o(name, ins, outs):
@@ -466,17 +882,64 @@ class TutorialController:
             _o('Forschungsbüchlein',[('geld', 2, False)], [('wissen', 3, False)]),
             _o('Reiseproviant',     [('geld', 2, False)], [('vorrat', 3, False)]),
             _o('Kontaktaufnahme',   [('geld', 1, False)], [('kontakt', 1, False)]),
+            _o('Almosenkorb',       [('geld', 1, False)], [('vorrat', 2, False)]),
+            _o('Nachtwache',        [('vorrat', 2, False)], [('wissen', 2, False)]),
+            _o('Bittgang',          [('vorrat', 1, False)], [('kontakt', 2, False)]),
+            _o('Handschriftenkauf', [('geld', 2, False)], [('wissen', 2, False), ('verdacht', 1, False)]),
+            _o('Feldarbeit',        [('kultist', 2, False)], [('vorrat', 3, False)]),
+            _o('Botengang',         [('kultist', 1, False)], [('geld', 2, False)]),
+            _o('Weihgabe',          [('vorrat', 3, False)], [('reliquie', 1, False)]),
         ]
 
     def _reveal_archiv(self, gs):
-        """Macht den Archiv sichtbar (bleibt leer – Großes Kultopfer
-        kommt stattdessen über den Nachziehstapel ins Spielfeld, siehe Step 20)."""
+        """Macht das Archiv sichtbar. Es bleibt zunächst leer – gefüllt wird es
+        erst für die Archiv-Demo (`_setup_archiv_demo`)."""
         gs.tutorial_hide_archiv = False
-        gs.runde1_info_sprite = None
+        gs.schutz_info_sprite = None
+
+    def _setup_archiv_demo(self, gs):
+        """Legt fünf verworfene Optionen ins Archiv und gibt den einen Kontakt,
+        den der Blick kostet. Ohne beides täte der Klick auf den Stapel nichts
+        und der Schritt käme nie weiter."""
+        from cards import Card
+        def _o(name, ins, outs):
+            return Card(CT_OPTION, name, ins, outs, uses=1)
+        gs.archiv_pile = [
+            _o('Vergessene Fürsprache', [('geld', 1, False)], [('kontakt', 2, False)]),
+            _o('Alte Bittschrift',      [('vorrat', 2, False)], [('wissen', 2, False)]),
+            _o('Verschollene Gabe',     [('vorrat', 2, False)], [('reliquie', 1, False)]),
+            _o('Stiller Teilhaber',     [('geld', 2, False)], [('geld', 4, False)]),
+            _o('Loser Kontakt',         [('kultist', 1, False)], [('kontakt', 1, False)]),
+        ] + gs.archiv_pile
+        gs.resources['kontakt'] = max(gs.resources.get('kontakt', 0), 1)
+        gs.tutorial_hide_archiv = False
+        gs.schutz_info_sprite   = None
+
+    def _setup_ferne_wahl_demo(self, gs):
+        """Schaltet die Rundenende-Wahl für einen Durchgang frei.
+
+        Im übrigen Tutorial ist sie aus (`tutorial_no_ferne_wahl`), weil sie
+        jeden Reshuffle unterbräche. Damit ENTER sie auch wirklich auslöst,
+        müssen zwei Dinge stimmen: die Ferne Zukunft hat Karten, und irgendwo
+        liegt ein Schließer (Slot oder Nachziehstapel – `reshuffle_manual`
+        sucht in beiden)."""
+        from cards import make_schließer_card
+        gs.tutorial_no_ferne_wahl = False
+        if not gs.weitere_optionen_pile:
+            self._reveal_weitere(gs)
+        hat_schließer = (
+            any(sp is not None and getattr(sp.card, 'schließer', False)
+                for sp in gs.slots)
+            or any(getattr(c, 'schließer', False) for c in gs.draw_pile))
+        if not hat_schließer:
+            gs.draw_pile.append(make_schließer_card())
 
     def _reveal_storage(self, gs):
-        """Macht die Speicherslots sichtbar."""
-        gs.tutorial_hide_storage = False
+        """Macht die Speicherslots sichtbar – und schließt zugleich die
+        Rundenende-Wahl wieder ab: sie war nur für die eine Demo offen und
+        würde sonst jeden weiteren Reshuffle des Tutorials unterbrechen."""
+        gs.tutorial_hide_storage  = False
+        gs.tutorial_no_ferne_wahl = True
 
     def _activate_real_thresholds(self, gs):
         """Wissensvoraussetzungen ab hier dauerhaft aktivieren (Wissen → 0,
@@ -492,8 +955,7 @@ class TutorialController:
         """Räumt das Spielfeld auf, gibt 5/5/5 Ressourcen, baut das Teil-1-Deck
         neu auf und schaltet den Abreise-Button frei."""
         import random as _random
-        from cards import Card, make_schließer_card, make_insert_card
-        from config import CT_OPTION
+        from cards import make_schließer_card, make_insert_card
 
         # Spielfeld zurücksetzen
         gs.slots              = [None] * len(gs.slots)
@@ -538,20 +1000,13 @@ class TutorialController:
         self._abreise_spaces        = 0
         self._abreise_last_step_val = 0
 
-        # Teil-1-Deck aufbauen (8 Optionen + Operation + Schließer)
-        def _topt(name, inputs, outputs):
-            return Card(CT_OPTION, name, inputs, outputs, uses=1)
-
-        options = [
-            _topt('Günstige Lieferung',   [('geld',    1, False)], [('vorrat',  2, False)]),
-            _topt('Anwerbung',            [('geld',    1, False)], [('kultist', 2, False)]),
-            _topt('Kultpredigt',          [('vorrat',  2, False)], [('kultist', 3, False)]),
-            _topt('Ritualvorbereitungen', [('geld',    2, False)], [('kultist', 2, False), ('wissen', 2, False)]),
-            _topt('Verborgene Gabe',      [('vorrat',  2, False)], [('reliquie', 1, False)]),
-            _topt('Kultopfer',            [('kultist', 2, False)], [('reliquie', 1, False)]),
-            _topt('Reichliches Kultopfer',[('kultist', 3, False)], [('reliquie', 2, False)]),
-            _topt('Fundus auffüllen',     [('geld',    1, False)], [('vorrat',  1, False), ('kultist', 1, False)]),
-        ]
+        # Deck für die Flucht: dieselben Übungskarten wie in Kapitel 1, hier
+        # aber EINZELN statt als Wahlkarten. In diesem Kapitel geht es allein
+        # ums Packen – jeder zusätzliche Klick lenkte davon ab.
+        from cards import make_tutorial_option
+        from carddata import TUTORIAL_CHOICE_PAIRS
+        options = [make_tutorial_option(n)
+                   for paar in TUTORIAL_CHOICE_PAIRS[1:] for n in paar]
         op_card = make_insert_card('tut_operation_start')
         _random.shuffle(options)
         gs.draw_pile = options[:4] + [op_card] + options[4:] + [make_schließer_card()]
@@ -690,11 +1145,11 @@ class TutorialController:
     def _setup_enter_demo(self, gs):
         """Demo für den ENTER-Trick: Schließer ist im Slot zu sehen, der
         Nachziehstapel enthält nur noch wenige Karten – darunter eine
-        tödliche Polizei (verdacht-Gefahr Lv1, immer tödlich). Ohne ENTER
-        würde sie als nächste in die Slots wandern. Der Spieler soll ENTER
-        drücken; durch tutorial_no_danger wird beim Reshuffle keine
-        Gefahr ungewollt hochgelevelt."""
-        from cards import make_danger_card, make_resource_card
+        Polizei auf Höchststufe und damit tödlich. Ohne ENTER würde sie als
+        nächste in die Slots wandern. Der Spieler soll ENTER drücken; durch
+        tutorial_no_danger wird beim Reshuffle keine Gefahr ungewollt
+        hochgelevelt."""
+        from cards import make_danger_card, make_resource_card, MAX_DANGER_LEVEL
         self._clear_field_for_bonus(gs)
         gs.resources['geld']     = 0
         gs.resources['vorrat']   = 0
@@ -710,14 +1165,69 @@ class TutorialController:
         # leer wirkt.
         for _ in range(4):
             gs.draw_pile.append(make_resource_card('geld', infinite=False, amount=1))
-        # Tödliche Polizei (verdacht Lv1 – immer tödlich) als allerletzte
-        # Karte im Stapel: bleibt zunächst im Nachziehstapel und ist daher
-        # noch nicht im Feld zu sehen – würde aber als nächste rauskommen.
-        gs.draw_pile.append(make_danger_card('verdacht', level=1))
+        # Tödliche Polizei als allerletzte Karte im Stapel: bleibt zunächst im
+        # Nachziehstapel und ist daher noch nicht im Feld zu sehen – würde aber
+        # als nächste rauskommen.
+        # STUFE 5, nicht 1: die Polizei ist – wie jede Gefahr – erst auf der
+        # höchsten Stufe tödlich. Eine handgemacht tödliche Lv1-Karte würde der
+        # Regel widersprechen, die der Schritt davor gerade erklärt hat.
+        gs.draw_pile.append(make_danger_card('verdacht', level=MAX_DANGER_LEVEL))
         # Nur die vier Füller ins Feld kaskadieren; die Polizei bleibt als
         # einzige (noch unsichtbare) Bedrohung im Nachziehstapel.
         for _ in range(4):
             gs._cascade_draw()
+
+    # ── Verletzungs- und Schwächekaskade ─────────────────────────────────────
+
+    def _kaskaden_buehne(self, gs, fueller=5):
+        """Gemeinsamer Aufbau der beiden Kaskaden-Demos: leeres Feld, ein paar
+        harmlose Füllkarten (damit man sieht, wie das Leiden dazwischenliegt),
+        keine Gefahrenbewegung."""
+        from cards import make_resource_card
+        self._clear_field_for_bonus(gs)
+        for res in ('geld', 'vorrat', 'kultist', 'reliquie', 'verdacht', 'kontakt'):
+            gs.resources[res] = 0
+        gs.resources['wissen']    = 20
+        gs.slot_wissen_thresholds = [0] * len(gs.slots)
+        gs.tutorial_no_danger     = True
+        for _ in range(fueller):
+            gs.draw_pile.append(make_resource_card('geld', infinite=False, amount=1))
+        for _ in range(fueller):
+            gs._cascade_draw()
+
+    def _setup_wunden_demo(self, gs):
+        """Schlägt eine Wunde und legt genau den Vorrat bereit, den ihre
+        Heilung kostet – aus WUNDE_HEIL_VORRAT, nicht abgetippt: eine
+        Preisänderung ließ den Schritt sonst hängen (der Spieler konnte die
+        Wunde nicht mehr bezahlen und kam nie weiter). Die Wunde sucht sich
+        ihren Fixplatz selbst – derselbe Weg wie im echten Spiel, inklusive
+        Flug vom Wundendeck."""
+        self._kaskaden_buehne(gs)
+        gs.resources['vorrat'] = WUNDE_HEIL_VORRAT
+        gs._spawn_kaskaden_begleiter('verletzung', 1)
+
+    def _setup_schwaeche_demo(self, gs):
+        """Legt einen Schwächeanfall ins Feld. Anders als bei der Wunde bleibt
+        er hier liegen: sein Preis sind Züge, und die soll der Spieler im
+        Tutorial nicht bezahlen müssen."""
+        from cards import make_insert_card
+        self._kaskaden_buehne(gs, fueller=4)
+        gs.draw_pile.insert(0, make_insert_card('schwaecheanfall'))
+        gs._cascade_draw()
+
+    def _setup_lesetafel(self, gs):
+        """Freie Bühne für die Schlusstafeln: die Texte sind lang, das Feld
+        soll nicht davon ablenken.
+
+        Räumt auch den Sieg weg: bei ausgeblendeten Bonuskapiteln hängen die
+        Tafeln direkt an der Flucht, und der Siegbildschirm stünde sonst noch
+        davor (sonst erledigt das _setup_post_abreise_section)."""
+        gs.game_won = False
+        self._clear_field_for_bonus(gs)
+        gs.tutorial_hide_abreise = True
+        gs.tutorial_hide_weitere = True
+        gs.tutorial_hide_archiv  = True
+        gs.tutorial_hide_storage = True
 
     def _dismiss_stuck_popup(self):
         """Schließt das 'zu gierig'-Popup, nullt Reliquien und löst die
@@ -736,64 +1246,26 @@ class TutorialController:
     # ── Steuerungsrechte ─────────────────────────────────────────────────────
 
     def allows_action(self, action):
+        """Darf der Spieler diese Aktion ('click' | 'space' | 'enter') gerade?
+
+        Die Antwort steht im Schritt selbst (`allow`), nicht in einer
+        Nummerntabelle daneben: Lehrschritte lassen nichts durch (das ist der
+        Default), interaktive Schritte genau das, worum sie bitten. So bleibt
+        ein eingeschobener Schritt folgenlos für alle anderen."""
         if self._showing_op_intro:
             return False
         if self._done:
             return True
-        step = self._step
-        # Teil 1
-        if step <= 4:
-            return False        # Begrüßung, Ressourcen, Nachzieh, Slots, Ablage
-        if step == 5:           # Wahlkarte erklärt – nur lesen
+        if self._step >= len(self._steps):
             return False
-        if step == 6:           # Wahlkarte: eine Hälfte anklicken
-            return action == 'click'
-        if step == 7:           # "Drücke LEERTASTE"
-            return action == 'space'
-        if step == 8:           # "Drücke ENTER"
-            return action == 'enter'
-        if step == 9:           # "Klicke eine Karte"
-            return action == 'click'
-        if step in (10, 11):    # Spacebar / Cycling-Popup
-            return True
-        if step == 12:          # Silent wait → freies Spiel
-            return True
-        if step == 13:          # Teil-1-Abschluss
+        allow = self._steps[self._step].get('allow')
+        if allow is None:
             return False
-        # Teil 2
-        if step in (14, 15, 16, 17, 18, 19):
-            return False        # Lehrschritte – Dismiss only
-        if step == 20:          # 3 Kultisten sammeln + Klick auf Weitere
-            if action == 'space' and self.gs.resources.get('kultist', 0) >= 3:
-                return False    # Kein weiteres Schieben wenn 3 Kultisten schon da
-            return action in ('space', 'click')
-        if step == 21:          # Weitere-Viewing-Modal
+        if allow == 'all':
             return True
-        if step == 22:
-            return False        # Pfeil/recyc-Erklärung
-        if step == 23:
-            return False        # Ungenutzt-Intro
-        if step in (24, 25, 26, 27):
-            return False        # Lehrschritte (Kontakte-Hinweis, Speicher-Intro, Wissen-Req, Bedienung)
-        if step == 28:          # Kultopfer wartet auf Sichtbarwerden
-            return action == 'space'
-        if step == 29:          # Kultopfer speichern – keine Leertaste, sonst rutscht es raus
-            return action == 'click'
-        if step == 30:
-            return True         # Spieler muss Speicher-Karte nutzen oder wegschieben
-        if step == 31:
-            return False        # Teil-2-/Teil-3-Übergang (Dismiss)
-        if step == 32:
-            return False        # Abreise-Einführung (Dismiss)
-        if step in (33, 34):
-            return True         # Freies Spiel: Abreise starten + durchspielen
-        if step in (37, 38, 39, 41):
-            return action in ('space', 'click')  # Interaktiv: Götteroption nutzen / Gier abwehren
-        if step == 44:
-            return action == 'enter'   # ENTER-Trick-Demo
-        if 35 <= step <= 47:
-            return False        # Bonus-Sektionen (Götteroptionen, Gefahren): nur Lesen
-        return False
+        if callable(allow):
+            return bool(allow(self.gs, action))
+        return action in allow
 
     # ── Interne Helpers ──────────────────────────────────────────────────────
 
@@ -823,8 +1295,8 @@ class TutorialController:
         if self._done:
             return
 
-        # Abreise stuck-Erkennung: Schritt 32 (freies Spiel bis Sieg)
-        if self._step == 34 and not self._stuck_popup_shown:
+        # Abreise stuck-Erkennung (freies Spiel bis zum Sieg)
+        if self._at('flucht_frei') and not self._stuck_popup_shown:
             gs = self.gs
             if (gs.abreise_mode in ('packing', 'failed')
                     and not gs._abreise_card_spawned):
@@ -837,18 +1309,18 @@ class TutorialController:
                     self._stuck_popup_shown   = True
                     return
 
-        # Win-Timer: Schritt 32 wartet 5 Sekunden nach Sieg
-        if self._step == 34 and not self._showing_stuck_popup:
+        # Win-Timer: der Sieg bleibt 5 Sekunden stehen
+        if self._at('flucht_frei') and not self._showing_stuck_popup:
             if self.gs.game_won:
                 self._win_timer += dt
                 if self._win_timer >= 5.0:
                     self._advance()
             return
 
-        # Op-Intro-Interrupt nur während freies-Spiel-Phase Teil 1 (Schritt 9-10)
+        # Op-Intro-Interrupt nur während der freien Spielphase in Kapitel 1
         if (not self._op_intro_shown
                 and not self._showing_op_intro
-                and self._step in (11, 12)):
+                and self._at('freies_spiel', 'warte_reliquien')):
             if self._find_tut_op_rect() is not None:
                 self._showing_op_intro = True
                 return
@@ -898,8 +1370,8 @@ class TutorialController:
         if self._done:
             return False
 
-        # Win-Timer (Schritt 32, game_won): ESC und R blockieren
-        if self._step == 34 and self.gs.game_won:
+        # Während der Siegespause: ESC und R blockieren
+        if self._at('flucht_frei') and self.gs.game_won:
             if event.type == pygame.KEYDOWN and event.key in (pygame.K_ESCAPE, pygame.K_r):
                 return True
 
@@ -931,8 +1403,8 @@ class TutorialController:
         is_dismiss = (cond == 'dismiss'
                       or (isinstance(cond, tuple) and cond[0] == 'dismiss_or'))
 
-        # "Neues Spiel"-Button im Fork-Schritt (step 33)
-        if self._step == 35:
+        # "Neues Spiel"-Button im Weichenstellungs-Schritt
+        if self._at('fork'):
             if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 if (self._new_game_btn_rect is not None
                         and self._new_game_btn_rect.collidepoint(event.pos)):
@@ -964,7 +1436,7 @@ class TutorialController:
     def notify_space_commit(self):
         self.ctx['space_commit'] = True
         if (not self._done
-                and self._step == 34
+                and self._at('flucht_frei')
                 and not self.gs._abreise_card_spawned
                 and not self._showing_stuck_popup
                 and not self._stuck_popup_shown):
@@ -981,18 +1453,20 @@ class TutorialController:
 
         t = pygame.time.get_ticks() / 1000.0
 
-        # Ambient-Highlight der Erstes-Ritual-Karte während freies-Spiel Teil 1
-        if self._step in (11, 12) and not self._op_intro_shown:
+        # Ambient-Highlight der Erstes-Ritual-Karte während der freien Spielphase
+        if self._at('freies_spiel', 'warte_reliquien') and not self._op_intro_shown:
             op_rect = self._find_tut_op_rect()
             if op_rect is not None:
                 self._draw_highlight(screen, op_rect, (255, 200, 50), t, pulse=True)
 
         if self._showing_stuck_popup:
             self._draw_popup(screen, self.STUCK_TEXT, self.STUCK_HINT, fonts)
+            self.renderer.draw_resource_bar_tooltip()
             return
 
         if self._showing_op_intro:
             self._draw_popup(screen, self.OP_INTRO_TEXT, self.OP_INTRO_HINT, fonts)
+            self.renderer.draw_resource_bar_tooltip()
             return
 
         if self._step >= len(self._steps):
@@ -1012,6 +1486,19 @@ class TutorialController:
         elif hl == 'slots_all':
             for rect, _ in self.renderer.slot_rects:
                 self._draw_highlight(screen, rect, (100, 200, 255), t)
+        elif hl == 'demo_cards_all':
+            # Kartenkunde: alles hervorheben, was gerade offen im Feld liegt –
+            # dort liegen ausschließlich die Demokarten des Schritts.
+            for rect, idx in self.renderer.slot_rects:
+                sp = self.gs.slots[idx]
+                if sp is not None and not sp.face_down:
+                    self._draw_highlight(screen, rect, (100, 200, 255), t)
+        elif hl == 'wunde_card':
+            for rect, idx in self.renderer.slot_rects:
+                sp = self.gs.slots[idx]
+                if (sp is not None and not sp.face_down
+                        and getattr(sp.card, 'fixplatz_slot', None) is not None):
+                    self._draw_highlight(screen, rect, (255, 90, 90), t, pulse=True)
         elif hl == 'resource_cards':
             for rect, idx in self.renderer.slot_rects:
                 sp = self.gs.slots[idx]
@@ -1084,7 +1571,7 @@ class TutorialController:
         self._new_game_btn_rect = None
         if step.get('text') and not self._popup_hidden:
             popup_rect = self._draw_popup(screen, step['text'], step.get('hint', ''), fonts)
-            if self._step == 35 and popup_rect:
+            if self._at('fork') and popup_rect:
                 btn_w, btn_h = 220, 44
                 btn_x = popup_rect.centerx - btn_w // 2
                 btn_y = popup_rect.bottom + 14
@@ -1096,6 +1583,12 @@ class TutorialController:
                 screen.blit(lbl, (btn_rect.centerx - lbl.get_width() // 2,
                                   btn_rect.centery - lbl.get_height() // 2))
 
+        # Der Ressourcen-Steckbrief gehört ÜBER die Textbox: der Renderer hat
+        # ihn längst gezeichnet, bevor das Tutorial überhaupt drankommt, und
+        # die Box liegt genau darüber. Ohne diesen zweiten Aufruf könnte man
+        # ausgerechnet im Ressourcen-Schritt nichts nachlesen.
+        self.renderer.draw_resource_bar_tooltip()
+
     def _draw_highlight(self, screen, rect, color, t, pulse=False):
         pad = 5
         r = pygame.Rect(rect.x - pad, rect.y - pad,
@@ -1106,20 +1599,25 @@ class TutorialController:
                          pygame.Rect(0, 0, r.w, r.h), 4, border_radius=10)
         screen.blit(surf, (r.x, r.y))
 
-    def _draw_popup(self, screen, text, hint, fonts):
-        font   = fonts.get('tutorial_big', fonts['big'])
-        max_w  = min(1200, WIDTH - 80)
-        pad    = 40
+    def _popup_fonts(self, fonts):
+        """Schriftgrößen der Textbox, von groß nach klein. Der erste Grad, in
+        dem der Text ins feste Fenster passt, gewinnt (s. _draw_popup); der
+        letzte wird notfalls auch dann genommen, wenn er überläuft."""
+        if self._popup_font_cache is None:
+            gross = fonts.get('tutorial_big', fonts['big'])
+            self._popup_font_cache = [gross] + [
+                pygame.font.SysFont('arial', s, bold=True) for s in (26, 23, 20)]
+        return self._popup_font_cache
 
-        raw_lines = text.split('\n')
-        wrapped   = []
-        for raw in raw_lines:
+    def _wrap_popup(self, text, font, max_w):
+        """Text auf max_w umbrechen; Leerzeilen bleiben als '' erhalten."""
+        wrapped = []
+        for raw in text.split('\n'):
             if not raw.strip():
                 wrapped.append('')
                 continue
-            words = raw.split(' ')
-            cur   = ''
-            for w in words:
+            cur = ''
+            for w in raw.split(' '):
                 test = (cur + ' ' + w).strip()
                 if font.size(test)[0] > max_w:
                     if cur:
@@ -1129,19 +1627,34 @@ class TutorialController:
                     cur = test
             if cur:
                 wrapped.append(cur)
+        return wrapped
 
-        line_h = font.get_height() + 6
+    def _draw_popup(self, screen, text, hint, fonts):
+        # Die Textbox hängt an einer FESTEN Unterkante (TUT_BOX_BOTTOM) und
+        # wächst nach oben – aber nie über TUT_BOX_TOP hinaus, das in der Lücke
+        # zwischen den beiden Kartenreihen liegt. Damit bleibt die obere Reihe
+        # samt ihrer Ausgangssymbole in jedem Schritt vollständig sichtbar.
+        # Passt ein langer Text nicht in dieses Fenster, wird er kleiner
+        # gesetzt, statt die Karten zuzudecken.
+        max_w  = min(1200, WIDTH - 80)
+        pad    = 40
         box_w  = max_w + pad * 2
-        n_content = sum(1 for l in wrapped if l)
-        n_blank   = sum(1 for l in wrapped if not l)
-        hint_h    = line_h if hint else 0
-        box_h = (n_content * line_h
-                 + n_blank * (line_h // 2)
-                 + hint_h + 10
-                 + pad * 2)
+        raum   = TUT_BOX_BOTTOM - TUT_BOX_TOP
+
+        for font in self._popup_fonts(fonts):
+            wrapped   = self._wrap_popup(text, font, max_w)
+            line_h    = font.get_height() + 6
+            n_content = sum(1 for l in wrapped if l)
+            n_blank   = sum(1 for l in wrapped if not l)
+            box_h = (n_content * line_h
+                     + n_blank * (line_h // 2)
+                     + (line_h if hint else 0) + 10
+                     + pad * 2)
+            if box_h <= raum:
+                break
 
         bx = DISC_X - box_w - 10
-        by = (HEIGHT - box_h) // 2 - 50
+        by = max(TUT_BOX_TOP, TUT_BOX_BOTTOM - box_h)
 
         bg_surf = pygame.Surface((box_w, box_h), pygame.SRCALPHA)
         bg_surf.fill((28, 22, 40, 248))

@@ -46,7 +46,6 @@ check(gs.danger_count('verdacht') == 1, "echte Verdachtgefahr Lv.1 → count 1")
 print("2) Skriptgefahren zählen NICHT als Verdacht-Kaskade")
 scripted = {
     'raserei':       make_insert_card('raserei'),
-    'aufstand_3a':   make_insert_card('aufstand_3a'),
     'aufstand_3b':   make_insert_card('aufstand_3b'),
     'militaerantwort': make_insert_card('militaerantwort'),
     'beschlagnahmung': make_beschlagnahmung_card(),

@@ -74,18 +74,40 @@ for key in INSERT_CARD_DATA:
 for key in SPECIAL_CARD_DATA:
     try: harvest(make_special_card(key), f"SPECIAL[{key}]")
     except Exception: pass
+try: harvest(make_raecher_card(), "raecher")
+except Exception: pass
 for lv in range(1, 6):
-    try: harvest(make_raecher_card(lv), f"raecher[Lv{lv}]")
-    except Exception: pass
     try: harvest(make_raecher_eternal_card(lv), f"raecher_eternal[Lv{lv}]")
     except Exception: pass
 try: harvest(make_schließer_card(), "schließer")
 except Exception: pass
 
+# Übungskarten des Tutorials. Sie liefen lange durch keinen Prüfer, weil sie
+# inline im Tutorialcode standen; seit sie in carddata liegen, gehören sie hier
+# dazu wie jede andere Karte (in EN/ES stand sonst 'xxx' auf jeder von ihnen).
+from carddata import TUTORIAL_OPTION_DATA
+from cards import make_tutorial_option
+for _name in TUTORIAL_OPTION_DATA:
+    try: harvest(make_tutorial_option(_name), f"TUTORIAL[{_name}]")
+    except Exception: pass
+
 # ── Flag-Tooltips (statische) ────────────────────────────────────────────────
 for spec in FLAG_DISPLAY:
     add(spec.tip, f"FLAG_DISPLAY[{spec.tag_key}].tip")
     add(getattr(spec, 'label', None), f"FLAG_DISPLAY[{spec.tag_key}].label")
+
+# ── Tag-lose Tooltips (Effektzeilen, Symbole, Ressourcenkreise) ──────────────
+# FLAG_TIP_BY_KEY enthält NICHT nur die aus FLAG_DISPLAY abgeleiteten Chips,
+# sondern auch alle Tooltips OHNE Chip: Effektzeilen (seit dem Chip-Abbau),
+# die Symbole der Folgekarten-/Kombizeilen (sym_*), die Recycling-Symbole auf
+# den Ressourcenkreisen (res_*) und die Freundschafts-Flags.
+#
+# Diese zweite Hälfte war der lange bestehende Blindfleck des Prüfers: sie ging
+# ebenso durch TCard wie jeder Kartentext, wurde hier aber nie eingesammelt und
+# stand deshalb in keinem Glossar – in EN/ES erschien schlicht 'xxx'.
+from cards import FLAG_TIP_BY_KEY
+for _k, _tip in FLAG_TIP_BY_KEY.items():
+    add(_tip, f"FLAG_TIP_BY_KEY[{_k}]")
 
 # ── Charaktere (Auswahl-Bildschirm) ──────────────────────────────────────────
 for ch in CHARACTERS:
@@ -100,9 +122,51 @@ for k, v in GAME_OVER_TEXTS.items():
 for k, v in RES_NAMES.items():
     add(v, f"RES_NAMES[{k}]")
 
+# ── Wandernder Fixplatz des Unerbittlichen Rächers ───────────────────────────
+# Die Karte trägt immer nur EIN Slot-Label; die übrigen elf entstehen erst zur
+# Laufzeit, wenn er vorrückt. Ohne diese Zeile stünden sie als VERWAIST da.
+from carddata import (FIXPLATZ_SLOT_LABELS, TAG_ALLES_VERLOREN,
+                      SCHWARZE_WUNDE_NAME, SCHWARZE_WUNDE_TIP)
+for lit in FIXPLATZ_SLOT_LABELS:
+    add(lit, "FIXPLATZ_SLOT_LABELS")
+# Sein Endzustand ersetzt zur Laufzeit alle drei Chips (kein Tooltip).
+add(TAG_ALLES_VERLOREN, "TAG_ALLES_VERLOREN")
+
+# ── Schwarze Wunde ───────────────────────────────────────────────────────────
+# Entsteht nur zur Laufzeit aus einer Wunde (cards.make_wunde_card(schwarz=True)),
+# steht also in keiner Kartendatentabelle.
+add(SCHWARZE_WUNDE_NAME, "SCHWARZE_WUNDE_NAME")
+add(SCHWARZE_WUNDE_TIP,  "SCHWARZE_WUNDE_TIP")
+
+# ── Kombi-Formeln ────────────────────────────────────────────────────────────
+# Stehen nicht auf einer Karte, sondern in KOMBI_GROUPS[gid]['formel_teile'] –
+# eine Token-Liste, deren Kartenverweise (kurzname, insert_key) der Renderer
+# EINZELN durch TCard schickt (renderer._build_kombi_segments).
+from carddata import KOMBI_GROUPS
+for _gid, _grp in KOMBI_GROUPS.items():
+    for _tok in _grp.get('formel_teile', ()):
+        if not isinstance(_tok, str):
+            add(_tok[0], f"KOMBI_GROUPS[{_gid}].formel_teile")
+
+# ── Gefahrennamen in Effektzeilen ────────────────────────────────────────────
+# carddata.GEFAHR_FX_NAMEN: „Razzia-Gefahr" statt „Verdacht" usw. Der Renderer
+# schickt sie durch TCard (renderer._effekt_params).
+from carddata import GEFAHR_FX_NAMEN
+for _res, _nm in GEFAHR_FX_NAMEN.items():
+    add(_nm, f"GEFAHR_FX_NAMEN[{_res}]")
+
+# ── Popup-Texte aus dem Spielzustand ─────────────────────────────────────────
+# Ebenfalls kein Kartenfeld, aber sehr wohl übersetzt (renderer: abreise_warning_popup).
+add("Deine Flucht steht kurz bevor.", "gamestate.abreise_warning_popup")
+
+# ── Legacy-Namen ─────────────────────────────────────────────────────────────
+# 'Spekulant' hieß der Couponschneider vor der Umbenennung. Der Name steht noch
+# in alten Highscore-/Defeat-Dateien und muss übersetzbar bleiben, obwohl ihn
+# keine Kartendatei mehr erzeugt.
+add("Spekulant", "Legacy-Charaktername (alte Highscores)")
+
 # ── Im Renderer fest verdrahtete TCard()-Literale ────────────────────────────
-for lit in ('Max-Gefahr', 'Max-Ressourcengefahr',
-            'Unerbittlicher Rächer der Götter', 'Blutmond'):
+for lit in ('Unerbittlicher Rächer der Götter', 'Blutmond'):
     add(lit, "renderer-literal")
 
 # ── Auswertung ───────────────────────────────────────────────────────────────

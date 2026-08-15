@@ -3,7 +3,7 @@
 Zwei Kampagnen mit Schwierigkeitsgefälle, benannt nach den beiden großen
 keltischen Feuerfesten:
 
-    'beltane'  – EINFACH: das lichte Maifeuer.  +1 Runde Startphase je Charakter,
+    'beltane'  – EINFACH: das lichte Maifeuer.  Berufe werfen das Doppelte ab,
                  halbierte (aufgerundete) Freischalt-Anforderungen.
     'samhain'  – SCHWER:  die Nacht der Toten. Das Original, unverändert und
                  unvergeben.  Standardwert.
@@ -53,7 +53,13 @@ def effective_unlock_req(char):
     return req
 
 
-def start_protection_bonus():
-    """Zusätzliche Startschutz-Runden (push_off_to_discard_rounds) im
-    einfachen Modus. 0 im Original."""
-    return 1 if is_easy() else 0
+def job_output_factor():
+    """Faktor auf den Ertrag der Berufe (INSERT_CARD_DATA['job_*']).
+
+    Der Beltane-Vorteil sitzt bewusst HIER und nicht mehr in zusätzlichen
+    Startschutz-Runden: Berufe sind der Boden des Spiels – wer nichts mehr
+    hat, hat immer noch sie. Wird dieser Boden verdoppelt, ist die einfache
+    Kampagne dort leichter, wo es dem Spieler wirklich hilft (in der Klemme),
+    ohne irgendeine Frist zu verschieben.
+    """
+    return 2 if is_easy() else 1

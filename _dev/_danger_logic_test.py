@@ -47,7 +47,12 @@ def drain_announce(gs):
     gs.danger_announcement = None
     gs._danger_announcement_queue = []
 
-RES = 'verletzung'  # nicht-statisch, Max 5
+# Prüfobjekt: eine gewöhnliche, nicht-statische Ressourcengefahr (Max 5).
+# Hier stand bis 2026-08-08 'verletzung' – das ist seit dem Kaskaden-Ausbau
+# keine Gefahr mehr, sondern eine Begleitkarte (Meine Wunde), steht also gar
+# nicht mehr in danger_levels. Der Test brach deshalb gleich im ersten Check
+# mit KeyError ab und prüfte seither NICHTS.
+RES = 'geld'
 
 print("1) Upgrade 0→5 hält genau eine Karte (inplace)")
 gs = fresh()
@@ -124,7 +129,7 @@ gs.danger_levels[RES] = 4
 gs.discard_pile.append(make_danger_card(RES, 4))
 class _C:  # minimaler Karten-Stub mit danger_mods
     mond_danger = False
-    danger_mods = [('verletzung', 3)]
+    danger_mods = [(RES, 3)]
 gs._apply_danger_mods(_C())
 check(gs.danger_levels[RES] == 5, "Level == 5")
 check(gs.danger_count(RES) == 4, "Anzahl == 4 (1→1 bei 4→5, dann ×2, ×2)")

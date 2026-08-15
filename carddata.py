@@ -4,8 +4,21 @@
 # RESSOURCENWERTE  (für Balancierung aller Optionen)
 #
 #   geld = 1      vorrat = 0.65   kultist = 1.5
-#   wissen = 1.5  reliquie = 5    kontakt = 2
+#   wissen = 4    reliquie = 5    kontakt = 2
 #   verdacht = –1  (Negativressource: Gain ist schlecht, Entfernen ist gut)
+#
+# WISSEN IST EINE STUFE, KEINE WÄHRUNG (seit dem Mittellinien-Umbau):
+#   Wissen wird fast nirgends mehr bezahlt, sondern nur noch VORAUSGESETZT
+#   (s. VORAUSSETZUNG unten). Dafür ist es von 1,5 auf 4 gestiegen und der
+#   Schließer frisst am Ende jedes Umlaufs 50 % (abgerundet).
+#   Daraus folgt für die Balance alles Weitere:
+#     • Bei Einkommen I pro Umlauf pendelt Wissen zwischen Tal ≈ I und
+#       Spitze ≈ 2I. Eine Schwelle T ist ab I ≈ T/2 zeitweise, ab I ≈ T
+#       durchgehend erfüllt. (1 Wissen zerfällt nie: floor(1/2) = 0.)
+#     • Produkt-Wissen musste dadurch etwa ÷2,7 herunterskaliert werden.
+#     • Echte Wissenskosten gibt es nur noch an drei Stellen: Bibliothek,
+#       Gottesoption und Gefahr. Das sind die einzigen Wissenssenken neben
+#       dem Verschleiß.
 #
 #   Erleuchtung beschwören (Insert):        +2
 #   Erleuchtung + Karte entfernen (Insert): +5
@@ -13,9 +26,11 @@
 #   Gefahr ins Deck einfügen:               –5  (Bestrafung für den Spieler)
 #
 #   Gefahren-LEVEL ändern (danger_mods, Produktseite):
-#     –1 Level (reduzieren/bannen):  +8  pro Level   (starker Spielervorteil)
-#     +1 Level (erhöhen/anfachen):   –8  pro Level   (Bestrafung)
-#   Dieselbe ±8/Level-Bewertung gilt für STARTGEFAHREN bei der
+#     –1 Level (reduzieren/bannen): +10  pro Level   (starker Spielervorteil)
+#     +1 Level (erhöhen/anfachen):  –10  pro Level   (Bestrafung)
+#   ACHTUNG: Für schwäche/verletzung gilt das NICHT mehr – seit dem
+#   Kaskadenumbau kosten sie Züge und Slots statt Edge-Punkte.
+#   Dieselbe ±10/Level-Bewertung gilt für STARTGEFAHREN bei der
 #   Charakter-Stärke-Bilanz (Zielsumme je Charakter ≈ 6).
 #
 # EDGE-FORMEL:
@@ -28,6 +43,31 @@
 # RECYCLING-KORREKTUREN (nur für die Edge-Formel):
 #   Edukt  recycelbar → Effektivkosten ×  0,30  (70 % Rabatt, da zurückerhalten)
 #   Produkt recycelbar → Effektivwert  ×  0,50  (50 % Abzug, da man auf sie warten muss)
+#
+# VORAUSSETZUNG (recyc='req', Anzeige auf der MITTELLINIE):
+#   Ein Eintrag (res, n, 'req') ist KEIN Preis, sondern eine Schwelle: du musst
+#   n davon HABEN, um die Option überhaupt nutzen zu dürfen. Abgezogen wird
+#   nichts. Geprüft wird vor der Zahlung – eine Option kann also leistbar und
+#   trotzdem gesperrt sein.
+#   Effektivkosten für die Edge-Formel = n^1,3 × Grundwert × 0,40
+#   Grundmiete: Schwelle n halten kostet bei 50 % Verschleiß n/2 Wissen pro
+#   Umlauf, also n × 4 × 0,50 an Wert – das wäre der Faktor 0,50 für EINE
+#   Umlaufmiete. Die 0,40 sind der Abschlag dafür, dass sich mehrere Optionen
+#   dieselbe Schwelle teilen.
+#   ÜBERLINEAR (Exponent 1,3): die reine Miete wächst linear, die tatsächliche
+#   Härte nicht. Zum einen ist das Wissenseinkommen durch die Zahl der
+#   Wissenskarten im Deck gedeckelt – doppeltes Einkommen heißt, doppelt so viel
+#   Deck dafür herzugeben. Zum anderen ist die Spitze flüchtig: je näher n an 2I
+#   liegt, desto kleiner das Zeitfenster im Umlauf, in dem die Karte überhaupt
+#   nutzbar ist. Geeicht am Lebenswerk – Schwelle 10 ergibt damit wieder genau
+#   dessen alte Edge von 0,74.
+#     n    2     3     4     5     6     7     10
+#   Wert  3,9   6,7   9,7  13,0  16,4  20,1   31,9
+#   Erlebt: 3–4 angenehm, 5 spürbar, ab 6 schwer, 10 = Maximum des Spiels.
+#   Portfolio-Effekt: der Faktor gilt pro Karte, die Miete zahlst du aber nur
+#   EINMAL für alle. Doppelte Schwellen sind bewusst erlaubt (sie bilden
+#   Stufen, die man gemeinsam freischaltet), die Leiter soll aber gespreizt
+#   bleiben – leichte Stufen unten, wenige teure oben.
 #
 # BENÖTIGT_BLUTMOND (Optionen mit Blutmond-Voraussetzung):
 #   Edge-Ziel ≈ 1.50 statt ≈ 1.10 – der eingeschränkte Zugang
@@ -73,6 +113,15 @@
 #   Ausweichoption für den Spieler (Bsp. Großes Sühneopfer: real 12 Kultisten,
 #   Reliquien nur als Notnagel, wenn Kultisten fehlen). Wer die teure Ressource
 #   wirklich abschöpfen will, darf sie nicht in ein Dual packen.
+#
+#   SCHWELLENSEITE ('wissensschwelle', s. config.DUAL_PSEUDO_RES):
+#   Statt zu zahlen, HEBT jede zugewiesene Einheit eine Wissensschwelle – du
+#   musst so viel Wissen besitzen, verlierst aber nichts. Im Overlay ist die
+#   Seite deshalb nur bis zur Höhe deines Wissens klickbar.
+#   Edge-Grundwert = 4 × 0,40 = 1,60 (dieselbe Rechnung wie bei der
+#   Mittellinien-Voraussetzung). Damit ist die Schwellenseite in der MIN-Regel
+#   fast immer die TEURERE – sie ist ein Spezialisten-Bypass für Spieler, die
+#   ihr Wissen ohnehin hochhalten, kein billiger Normalweg.
 # ─────────────────────────────────────────────────────────────────────────────
 
 # Optionsformat:
@@ -82,6 +131,10 @@
 #       recyc = False  → nichts
 #       recyc = True   → Karte landet danach auf dem Ablagestapel
 #                        (Symbol: Pfeil → Kartensymbol)
+#       recyc = 'req'  → nur im Edukt: VORAUSSETZUNG statt Kosten. Wird beim
+#                        Kartenbau aus inputs herausgelöst (Card.requirements)
+#                        und auf der Mittellinie gezeichnet; kein Zahlungs-,
+#                        Rabatt- oder Recyc-Pfad sieht den Eintrag je.
 #       recyc = 'inf'  → nur im Produkt: statt direkter Gutschrift wird eine
 #                        Unendlichressource auf den Ablagestapel gelegt; sie
 #                        wird beim Aufdecken autobenutzt, aber nicht zerstört,
@@ -98,6 +151,8 @@
 #                      Jeder Eintrag:
 #                        (card_key, ziel)              – genau eine Folgekarte
 #                        ('wahl', [card_key, …], ziel) – Auswahl-Overlay (1 aus N)
+#                        ('wahl_wird_zu', [card_key, …]) – Auswahl-Overlay, das
+#                            Gewählte ERSETZT diese Karte in-place (kein Abwurf)
 #                      ziel ∈ {'ablage', 'nachzieh'}. Mehrere Einträge in der
 #                      Liste = mehrere Folgekarten gleichzeitig.
 #   danger_mods      : list – [(res, delta), …] (optionales 8. Tupelelement)
@@ -122,6 +177,10 @@
 #   Entferne(key)              – ALLE Vorkommen der Karte aus dem Spiel entfernen
 #   EntferneEins(key)          – genau EIN Vorkommen entfernen
 #   WirdZu(key)                – diese Karte verwandelt sich in eine andere
+#   WahlWirdZu([keys])         – Auswahl-Overlay, und die GEWÄHLTE Karte ersetzt
+#                                diese hier in-place (WirdZu mit Auswahl). Die
+#                                Karte fliegt dabei NICHT auf die Ablage, sie
+#                                bleibt als neue Identität in ihrem Slot liegen.
 # danger_mods:
 #   Gefahr(res, delta)         – Gefahr-Level um delta ändern (res='max' = stärkste)
 #   GefahrSetze(res, level)    – Gefahr-Level auf festen Wert setzen
@@ -132,9 +191,18 @@ def Wahl(keys, ziel='ablage'):      return ('wahl', list(keys), ziel)
 def Entferne(key):                  return ('entfernt', key)
 def EntferneEins(key):              return ('entfernt_einen', key)
 def WirdZu(key):                    return ('wird_zu', key)
+def WahlWirdZu(keys):               return ('wahl_wird_zu', list(keys))
 def Gefahr(res, delta):             return (res, delta)
 def GefahrSetze(res, level):        return (res, 'set', level)
 def GefahrHoch(res, n=1):           return (res, 'upgrade_n', n)
+
+# 'uses': UNBEGRENZT – die Karte nutzt sich nie ab. Mechanisch ein ganz
+# normaler Mehrfach-Uses-Wert (uses > 1 → Karte bleibt nach der Nutzung im
+# Slot), nur eben ohne Ende: das Dekrement in _finalize_commit läuft gegen
+# unendlich und ändert nichts. Der Renderer zeigt „∞" statt einer Zahl.
+# Die Karte verlässt das Feld trotzdem irgendwann – nämlich wenn das
+# Förderband sie hinausschiebt; wohin, sagt wie immer ihr Ausgang.
+UNBEGRENZT = float('inf')
 
 # Display-Tags für Operationen (label → tooltip-Text, kein Gameplay-Effekt)
 _TAG_KIRCHENBAU = {
@@ -170,8 +238,8 @@ _TAG_UNTERGRUNDPRESSE = {
 }
 _TAG_AUFSTAND = {
     'Operation: Großer Aufstand':
-        'Entfache riskante, für dich persönlich gefährliche Unruhen, eskaliere und ' 'lenke sie, um sie in eine von 4 Richtungen enden zu lassen. '
-        'Du könntest in Arbeiterrevolutionen Kultisten verdienen, deine Ressourcen ' 'trickreich im Bürgerkrieg nutzen oder dich zum Herrscher auf Lebenszeit ' 'ernennen, für ein paar Stunden wenigstens...',
+        'Entfache riskante, für dich persönlich gefährliche Unruhen, eskaliere und ' 'lenke sie, um sie in eine von 3 Richtungen enden zu lassen. '
+        'Du könntest in einem Bauernaufstand Kultisten verdienen, deine Ressourcen ' 'trickreich im Bürgerkrieg nutzen oder dich zum Herrscher auf Lebenszeit ' 'ernennen, für ein paar Stunden wenigstens...',
 }
 _TAG_ASYL = {
     'Operation: Asyl-Netzwerk':
@@ -183,6 +251,13 @@ _TAG_ALTE_FREUNDE = {
     'Operation: Alte Freunde aufspüren':
         'Eine Spur quer durch die alten Zeiten. Spüre entweder deine Freunde in der Nähe auf oder aber suche nach alten und mächtigen Kontakten im Ausland. ',
 }
+# display_tags ist IMMER {label: tooltip}. Ein bloßes Set wird vom Renderer
+# stillschweigend übersprungen (renderer.py: isinstance(..., dict)) – die Karte
+# hätte dann gar keinen Chip mehr.
+_TAG_JOB = {
+    'Der Broterwerb':
+        'Ich habe so viel Zeit, was fange ich damit an?',
+}
 
 BASE_OPTION_DATA = [
 
@@ -190,7 +265,7 @@ BASE_OPTION_DATA = [
     # Kein Effekt. Wenn sichtbar: schaltet 'benötigt_blutmond'-Optionen frei.
     ('Blutmond',
      [], [],
-     None, 1, {'passiv', 'immer_sichtbar', 'liegt_oben','vergänglich'}, []),
+     None, 1, {'passiv', 'immer_sichtbar','vergänglich'}, []),
 
     # ══════════════════════════════════════════════════════════════════════════
     # BASIS-PAARE  (je 2 pro Ressourcenpaar, 40 Karten gesamt)
@@ -217,17 +292,18 @@ BASE_OPTION_DATA = [
 
     # ── GELD ↔ WISSEN ────────────────────────────────────────────────────────
     ('Buchmesse',
-     [('geld', 4, False)], [('wissen', 3, False)],
-     None, 1, set(), []),                              # 4→4.5, edge=1.13
+     [('geld', 7, False)], [('wissen', 2, False)],
+     None, 1, set(), []),                              # 7 → 2×4=8, edge=1.14
 
+    # Schwelle 3 – Wissen verkauft man, ohne es zu verlieren (Abschriften).
     ('Manuskripthandel',
-     [('wissen', 3, False)], [('geld', 5, False)],
-     None, 1, set(), []),                              # 4.5→5, edge=1.11
+     [('wissen', 3, 'req')], [('geld', 7, False)],
+     None, 1, set(), []),                              # 3^1.3×1.6=6.67 → 7, edge=1.05
 
     # ── GELD ↔ RELIQUIE ──────────────────────────────────────────────────────
     ('Antiquitätenkauf',
-     [('geld', 6, False)], [('reliquie', 1, False)],
-     None, 1, set(), []),                              # 6 → 1×5=5, edge=0.83 (Kauf teuer; Rundreise m. Verkauf ans Museum=7/6=1.17)
+     [('geld', 5, False)], [('reliquie', 1, False)],
+     None, 1, set(), []),                              # 5 → 1×5=5, edge=1.00 (Rel-Kauf-Zielband 1.0-1.1; Rundreise m. Verkauf ans Museum=7/5=1.40)
 
     ('Verkauf ans Museum',
      [('reliquie', 1, False)], [('geld', 7, False)],
@@ -262,17 +338,18 @@ BASE_OPTION_DATA = [
 
     # ── VORRAT ↔ WISSEN ──────────────────────────────────────────────────────
     ('Kräuterkunde',
-     [('vorrat', 6, False)], [('wissen', 3, False)],
-     None, 1, set(), []),                              # 6×0.65=3.9→4.5, edge=1.15
+     [('vorrat', 11, False)], [('wissen', 2, False)],
+     None, 1, set(), []),                              # 11×0.65=7.15 → 8, edge=1.12
 
+    # Schwelle 3
     ('Präzisionszugriff',
-     [('wissen', 3, False)], [('vorrat', 8, False)],
-     None, 1, set(), []),                              # 4.5→8×0.65=5.2, edge=1.15
+     [('wissen', 3, 'req')], [('vorrat', 11, False)],
+     None, 1, set(), []),                              # 3^1.3×1.6=6.67 → 11×0.65=7.15, edge=1.07
 
     # ── VORRAT ↔ RELIQUIE ────────────────────────────────────────────────────
     ('Grabungsexpedition',
-     [('vorrat', 9, False)], [('reliquie', 1, False)],
-     None, 1, set(), []),                              # 9×0.65=5.85 → 5, edge=0.85 (Kauf teuer; Rundreise 10/9=1.11)
+     [('vorrat', 7, False)], [('reliquie', 1, False)],
+     None, 1, set(), []),                              # 7×0.65=4.55 → 5, edge=1.10 (Rel-Kauf-Zielband 1.0-1.1; Rundreise 10/7=1.43)
 
     ('Reliquie einschmelzen',
      [('reliquie', 1, False)], [('vorrat', 10, False)],
@@ -298,21 +375,23 @@ BASE_OPTION_DATA = [
 
     # ── KULTIST ↔ WISSEN ─────────────────────────────────────────────────────
     ('Kreuzfragen',
-     [('kultist', 4, False)], [('wissen', 5, False)],
-     None, 1, set(), []),                              # 4×1.5=6 → 5×1.5=7.5, edge=1.25 (Rundreise m. Fanatiker ausbilden=1.25)
+     [('kultist', 5, False)], [('wissen', 2, False)],
+     None, 1, set(), []),                              # 5×1.5=7.5 → 2×4=8, edge=1.07
 
+    # Schwelle 2 – die niedrigste Schwelle des Spiels (1 wäre gratis: sie
+    # zerfällt nie und wäre damit gar keine Bedingung).
     ('Fanatiker ausbilden',
-     [('wissen', 3, False)], [('kultist', 3, False)],
-     None, 1, set(), []),                              # 3×1.5=4.5 → 3×1.5=4.5, edge=1.00 (Rundreise m. Kreuzfragen=1.33)
+     [('wissen', 2, 'req')], [('kultist', 3, False)],
+     None, 1, set(), []),                              # 2^1.3×1.6=3.94 → 3×1.5=4.5, edge=1.14
 
     # ── KULTIST ↔ RELIQUIE ───────────────────────────────────────────────────
     ('Kultopfer',
-     [('kultist', 4, False)], [('reliquie', 1, False)],
-     None, 1, set(), []),                              # 4×1.5=6 → 5, edge=0.83 (Kauf teuer; Rundreise 4/4=1.00, kultist grob)
+     [('kultist', 3, False)], [('reliquie', 1, False)],
+     None, 1, set(), []),                              # 3×1.5=4.5 → 5, edge=1.11 (Rel-Kauf-Zielband 1.0-1.1; Rundreise 4/3=1.33)
 
     ('Reliquie verteilen',
      [('reliquie', 1, False)], [('kultist', 4, False)],
-     None, 1, set(), []),                              # 5 → 4×1.5=6, edge=1.20 (Rundreise m. Kultopfer=4/4=1.00)
+     None, 1, set(), []),                              # 5 → 4×1.5=6, edge=1.20 (Rundreise m. Kultopfer=4.5/5=1.11)
 
     # ── KULTIST ↔ VERDACHT  (Verdacht-Regel)
     ('Straßenpredigt',
@@ -333,31 +412,34 @@ BASE_OPTION_DATA = [
      None, 1, set(), []),                              # 4→4.5, edge=1.13
 
     # ── WISSEN ↔ RELIQUIE ────────────────────────────────────────────────────
+    # Schwelle 5 – höchste Basisschwelle; Reliquienkauf bleibt bewusst <1.
     ('Okkulte Forschung',
-     [('wissen', 4, False)], [('reliquie', 1, False)],
-     None, 1, set(), []),                              # 4×1.5=6 → 5, edge=0.83 (Kauf teuer; Rundreise 4/4=1.00, wissen grob)
+     [('wissen', 5, 'req')], [('reliquie', 2, False)],
+     None, 1, set(), []),                              # 5^1.3×1.6=12.96 → 2×5=10, edge=0.77
 
     ('Artefaktanalyse',
-     [('reliquie', 1, False)], [('wissen', 4, False)],
-     None, 1, set(), []),                              # 5 → 4×1.5=6, edge=1.20 (Rundreise m. Okkulte Forschung=4/4=1.00)
+     [('reliquie', 2, False)], [('wissen', 3, False)],
+     None, 1, set(), []),                              # 2×5=10 → 3×4=12, edge=1.20
 
     # ── WISSEN ↔ VERDACHT  (Verdacht-Regel)
     ('Geheimstudie',
-     [], [('wissen', 4, False), ('verdacht', 6, False)],
-     None, 1, set(), []),                              # +6(pos) –6(neg), edge=1.00 (Rundreise m. Spuren verwischen=1.11)
+     [], [('wissen', 2, False), ('verdacht', 7, False)],
+     None, 1, set(), []),                              # +2×4=8(pos) –7(neg), edge=1.14
 
+    # Schwelle 4 – Verdacht steht regelkonform allein im Edukt.
     ('Spuren verwischen',
-     [('wissen', 4, False), ('verdacht', 6, False)], [],
-     None, 1, set(), []),                              # ben=6(Vd weg), cost=4×1.5=6(W), edge=1.00 (Verdacht-Paar)
+     [('wissen', 4, 'req'), ('verdacht', 11, False)], [],
+     None, 1, set(), []),                              # ben=11(Vd weg), cost=4^1.3×1.6=9.69, edge=1.14
 
     # ── WISSEN ↔ KONTAKT ─────────────────────────────────────────────────────
+    # Schwelle 4 – Kontakt-Quelle bleibt bewusst <1.
     ('Informationsbörse',
-     [('wissen', 5, False)], [('kontakt', 3, False)],
-     None, 1, set(), []),                              # 5×1.5=7.5 → 3×2=6, edge=0.80 (Kontakt-Quelle bewusst teuer, <1)
+     [('wissen', 4, 'req')], [('kontakt', 4, False)],
+     None, 1, set(), []),                              # 4^1.3×1.6=9.69 → 4×2=8, edge=0.83
 
     ('Informantentum',
-     [('kontakt', 2, False)], [('wissen', 3, False)],
-     None, 1, set(), []),                              # 4→4.5, edge=1.13
+     [('kontakt', 3, False)], [('wissen', 2, False)],
+     None, 1, set(), []),                              # 3×2=6 → 2×4=8, edge=1.33
 
     # ── RELIQUIE ↔ VERDACHT  (Verdacht-Regel)
     ('Verbotene Zeremonie',
@@ -371,11 +453,11 @@ BASE_OPTION_DATA = [
     # ── RELIQUIE ↔ KONTAKT ───────────────────────────────────────────────────
     ('Sammlerverbund',
      [('reliquie', 1, False)], [('kontakt', 2, False)],
-     None, 1, set(), []),                              # 5 → 2×2=4, edge=0.80 (Reliquie unteilbar → Kontakt-Ertrag gesenkt statt Edukt erhöht)
+     None, 1, set(), []),                              # 5 → 2×2=4, edge=0.80 (Kontakt-Quelle bewusst teuer, <1; reliquie hier im EDUKT, Rel-Kauf-Regel gilt nicht)
 
     ('Antiquitätenhändler',
-     [('kontakt', 3, False)], [('reliquie', 1, False)],
-     None, 1, set(), []),                              # 3×2=6 → 5, edge=0.83 (Rundreise m. Sammlerverbund=1.00)
+     [('kontakt', 5, False)], [('reliquie', 2, False)],
+     None, 1, set(), []),                              # 5×2=10 → 2×5=10, edge=1.00 (Rel-Kauf-Zielband 1.0-1.1; Menge statt Preis angepasst, da 1 Reliquie sich mit Kontakt-Schritten nicht ins Band trifft)
 
     # ── KONTAKT ↔ VERDACHT  (Verdacht-Regel)
     ('Werbung im Rathaus',
@@ -429,10 +511,10 @@ BASE_OPTION_DATA = [
      [Lege('kellerverlag_druckerei'), Lege('kellerverlag_netz')], [],
      _TAG_UNTERGRUNDPRESSE, 1),
 
-    # ── Operation: Großer Aufstand  (3 Stufen · linear → 4-Wege-Fächer) ───────
+    # ── Operation: Großer Aufstand  (3 Stufen · linear → 3-Wege-Fächer) ───────
     #   S1 Unruhen anstiften []→[verdacht5]                            kost –
     #   S2 Eskalation [tödliche Gefahr] + Verletzung×2
-    #   S3 OR  Rote Diktatur / Bauernaufstand / Bürgerkrieg / Staatsstreich
+    #   S3 OR  Bauernaufstand / Bürgerkrieg / Staatsstreich
     ('Unruhen anstiften',
      [], [('verdacht', 5, False)],
      None, 1, {'operation'},
@@ -459,14 +541,19 @@ BASE_OPTION_DATA = [
     # Schwer zu benutzen (man muss viel horten), aber überdurchschnittlich stark.
     # ══════════════════════════════════════════════════════════════════════════
 
-    # Fackelzug zum Rathaus: epische Karte (Konzept beibehalten, teuer+stark)
-    ('Fackelzug zum Rathaus',
-     [('kultist', 6, False), ('reliquie', 1, False)], [('kontakt', 10, False)],
-     None, 1, set(), []),                              # Kontakt +25% (10→13): Großplay-Kontakt großzügig
+    # Stürme die Stadtkasse: der Mob geht wirklich hinein und leert sie. Wer
+    # vorneweg läuft, kommt nicht heil heraus (Verletzung +1) und der Aufruhr
+    # zieht sich über mehrere Tage (zuege_3). Erste Option, die eine Infliktion
+    # bewusst als PREIS nimmt statt sie als Strafe zu erleiden.
+    # (Früher „Stürme das Rathaus" – der Name kollidierte mit „Werbung im
+    # Rathaus"; beide Karten haben mechanisch nichts miteinander zu tun.)
+    ('Stürme die Stadtkasse',
+     [('kultist', 10, False)], [('geld', 20, False), ('kontakt', 5, False)],
+     None, 1, {'zuege_3'}, [], [('verletzung', +1)]),   # 10×1.5=15 +Zug 0.88 +Wunde 8 = 23.88 → 20+5×3=35, edge=1.47 (über Band)
 
     # Speisung der Fünfzehn: Vorräte und Mittel in neue Kultisten umwandeln
-    ('Speisung der Fünfzehn',
-     [('vorrat', 10, False), ('geld', 10, False)], [('kultist', 15, False)],
+    ('Speisung der Zehn bis Fünfzehn',
+     [('vorrat', 10, False), ('geld', 5, False)], [('kultist', 10, False)],
      None, 1, {'benötigt_blutmond'}, []),              # 12×0.65+7=14.8 → 15×1.5=22.5, edge=1.52
 
     # ── GROSSTATEN MIT VERDACHT  (sehr hoher Verdacht-Einsatz, Verdacht-Regel:
@@ -476,13 +563,13 @@ BASE_OPTION_DATA = [
     # bewusst hoch – das soll keine Karte sein, die einen aus der Patsche holt.
     # Nach der Nutzung ist der Friedhof leergeräumt: WirdZu('leerer_friedhof').
     ('Auferweckung der Namenlosen',
-     [('reliquie', 3, False)], [('kultist', 25, False), ('verdacht', 10, False)],
+     [('reliquie', 2, False)], [('kultist', 17, False), ('verdacht', 7, False)],
      None, 1, {'benötigt_blutmond'}, [WirdZu('leerer_friedhof')]),
                                                        # 24×1.5=36 → 15+9=24, edge=1.50
 
     # Schwarze Prozession: öffentlicher Aufzug – viele Kontakte, viel Verdacht
     ('Schwarze Prozession',
-     [], [('kontakt', 10, False), ('kultist', 8, False), ('verdacht', 20, False)],
+     [], [('kontakt', 7, False), ('kultist', 5, False), ('verdacht', 13, False)],
      None, 1, {'benötigt_blutmond'}, []),              # Kontakt +25% (10→13): Großplay-Kontakt großzügig
 
     # ══════════════════════════════════════════════════════════════════════════
@@ -494,21 +581,21 @@ BASE_OPTION_DATA = [
      [(('kultist', 'reliquie'), 8, False)], [],
      None, 1, {'gierig', 'benötigt_blutmond'}, [], [('max_res', -1)]),
 
-    # Polizeihauptmann bestechen: Reliquie → Verdacht-Gefahr (Razzia) -1
+    # Trophäe für den Kommissar: Reliquie → Razzia-Gefahr -1
     # Flag 'gierig' (allgemein): bei jeder Nutzung steigt JEDE Eduktforderung
     # dauerhaft um +1 (Mutation auf dem Ablagestapel, bleibt über Reshuffle
     # erhalten) – funktioniert für jede Ressourcenkombination. Hier: Stufe 1 =
     # 1 Reliquie, danach 2, 3, … Die wachsenden Kosten sind direkt auf der
-    # Karte sichtbar; zusätzlich trägt die Karte den Tag „GIERIG" (Hover zeigt
-    # die aktuellen Kosten).
-    ('Polizeihauptmann bestechen',
+    # Karte sichtbar; die Effektzeile „Gierig: …" erklärt sie (Hover zeigt die
+    # aktuellen Kosten).
+    ('Trophäe für den Kommissar',
      [('reliquie', 1, False)], [],
      None, 1, {'gierig', 'polizei_bedingung'}, [], [('verdacht', -1)]),  # Start 5 → +8, edge=1.6 (steigt je Nutzung Richtung 1.0)
 
     # Ablenkungsmanöver: lautes Manöver, lockt die Polizei (Verdacht-Gefahr +1).
     # Nur nutzbar, solange die Verdacht-Gefahr < 3 ist (sonst sehen sie es kommen).
     ('Feuer im Ostflügel',
-     [('geld', 1, False)], [('reliquie', 3, False), ('kontakt', 6, False)],
+     [('geld', 1, False)], [('reliquie', 2, False), ('kontakt', 4, False)],
      None, 1, {'ablenkung_bedingung'}, [], [('verdacht', +1)]),  # Kontakt +25% (5→6); Sperre bei Verdacht-Gefahr ≥ 3
 
     # ══════════════════════════════════════════════════════════════════════════
@@ -541,9 +628,10 @@ BASE_OPTION_DATA = [
      None, 1, set(), []),                              # Kontakt-∞ +25% (3→4): Großplay-Kontakt großzügig
 
     # Heiligtum plündern: hohe Reliquien-Ausbeute + Rächer der Götter ins Deck
+    # Dual mit Schwellenseite: Kultisten schleppen – oder du weißt, wo es steht.
     ('Plündere das Heiligtum',
-     [(('wissen', 'kultist'), 6, False)], [('reliquie', 4, False)],
-     None, 1, set(), [Lege('raecher_der_goetter')]),  # 6×1.5=9 +Rächer 5=14 → reliquie 4=20, edge=1.43
+     [(('wissensschwelle', 'kultist'), 4, False)], [('reliquie', 3, False)],
+     None, 1, set(), [Lege('raecher_der_goetter')]),  # 4×min(1.6;1.5)=6 +Rächer 5=11 → 3×5=15, edge=1.36
 
     # Prophet: legt Erleuchtung oben auf Nachziehstapel
     ('Prophet',
@@ -556,13 +644,13 @@ BASE_OPTION_DATA = [
      None, 1, {'gierig'}, [('erleuchtung_plus', 'nachzieh')]),
 
     ('Geistesblitz beim Gelage',
-     [('vorrat', 10, False)], [('wissen', 15, True)],
-     None, 1, {'benötigt_blutmond'}, []),              # 4×0.65=2.6 → 5×1.5×0.5=3.75, edge=1.44
+     [('vorrat', 10, False)], [('wissen', 4, True)],
+     None, 1, {'benötigt_blutmond'}, []),              # 10×0.65=6.5 → 4×4×0.5=8, edge=1.23
 
     # Götzendienst: recycelte Reliquie leihen, Kultisten opfern → Wissen
     ('Götzendienst',
-     [('reliquie', 3, True), ('kultist', 7, True)], [('wissen',25 , True)],
-     None, 1, {'benötigt_blutmond'}, []),              # 5×0.2+3×1.5=5.5 → 5×1.5=7.5, edge=1.36
+     [('reliquie', 2, True), ('kultist', 5, True)], [('wissen', 4, True)],
+     None, 1, {'benötigt_blutmond'}, []),              # 2×5×0.3+5×1.5×0.3=5.25 → 4×4×0.5=8, edge=1.52
 
     # ══════════════════════════════════════════════════════════════════════════
     # KARTEN-MANIPULATION  – wirken auf eine ANDERE Optionskarte im Feld.
@@ -571,16 +659,22 @@ BASE_OPTION_DATA = [
     # Offene Mechanik (Edge nicht sinnvoll bezifferbar) → bewusst teuer.
     # ══════════════════════════════════════════════════════════════════════════
 
+    # Die beiden Boost-Karten zahlen als einzige Mechanik-Karten Wissen als
+    # echtes EDUKT (abgezogen), nicht als Mittellinien-Schwelle: Routine baut
+    # man aus dem auf, was man weiß – man verbraucht es dabei. Dafür kleine
+    # Zahlen (1 / 3), die Kostenhöhe bleibt damit fast dieselbe wie unter den
+    # alten Schwellen 2 (=3,9) und 5 (=13,0).
+
     # Bewährtes Vorgehen: +1 Nutzung für eine gewählte Option (Budget-Variante)
     ('Bewährtes Vorgehen',
      [('wissen', 1, False)], [],
-     'boost_uses1', 1, set(), []),
+     'boost_uses1', 1, set(), []),                     # 1×4=4
 
     # Eingespielter Ablauf: +N Nutzungen einer gewählten Option
     # (Standardfassung +5 wie früher, TESTVERSION +2 – Umschaltung in gamestate.py)
     ('Eingespielter Ablauf',
      [('wissen', 3, False)], [],
-     'boost_uses2', 1, set(), []),
+     'boost_uses2', 1, set(), []),                     # 3×4=12
 
     # ══════════════════════════════════════════════════════════════════════════
     # GROSSOPTIONEN 2. WELLE
@@ -588,67 +682,90 @@ BASE_OPTION_DATA = [
     # Dual im Edukt zum MINIMUM, Dual im Produkt zum MAXIMUM der Grundwerte.
     # ══════════════════════════════════════════════════════════════════════════
 
-    # Lebenswerk: die größte Option des Spiels. Wer sie zieht, hat sein Wissen
-    # ein Leben lang gehortet – und löst damit zwangsläufig die Abreise aus
-    # (bedingungslos, auch wenn can_start_abreise() sonst nein sagen würde).
-    ('Lebenswerk',
-     [('wissen', 40, False)], [('reliquie', 15, False)],
-     'startet_abreise', 1, {'einmalig'}, []),          # 40×1.5=60 → 15×5=75, edge=1.25
+    # Der Einfall meines Lebens: die größte Option des Spiels. Wer sie zieht, hat
+    # sein Wissen ein Leben lang gehortet – und löst damit zwangsläufig die
+    # Abreise aus (bedingungslos, auch wenn can_start_abreise() sonst nein sagte).
+    # zuege_10: der Einfall kommt nicht in einem Nachmittag. Zehn Züge am Stück,
+    # der eigene plus neun automatische – die längste Zug-Karte des Spiels.
+    # Schwelle 10 – sein Lebenswerk gibt man nicht aus, man muss es HABEN.
+    # Die höchste Schwelle des Spiels; alles andere liegt deutlich darunter.
+    ('Der Einfall meines Lebens',
+     [('wissen', 10, 'req')], [('reliquie', 10, False)],
+     'startet_abreise', 1, {'verbraucht', 'zuege_10'}, [], [],
+     {'Beginnt die Abreise':
+          'Sobald du diese Karte nutzt, beginnt das Packen – auch wenn du die '
+          'üblichen Voraussetzungen (je 1 Geld, Vorrat, Reliquie) nicht '
+          'erfüllst. Ab dann zählt jeder Zug.'}),
+    # 10^1.3×1.6=31.92 +Zug 5.51 = 37.44 → Produkt 10×5=50, edge=1.34
 
     # Pfründe beim Domkapitel: erste Mehrfach-∞-Karte. Drei Dauerquellen auf
     # einmal – und damit ein fettes Ziel für die Beschlagnahmung.
-    ('Pfründe beim Domkapitel',
-     [('geld', 20, False), ('wissen', 6, False)],
-     [('kontakt', 4, 'inf'), ('vorrat', 5, 'inf'), ('geld', 3, 'inf')],
-     None, 1, set(), []),                              # 29 → 17.6+7.15+6.6=31.35, edge=1.08
+    # Erschleiche dir ein Kanonikat: nicht das Einkommen ist der Witz, sondern
+    # die TARNUNG – als Kleriker stehst du über Verdacht. Deshalb nur zwei
+    # Einkommensquellen statt drei bunter, dafür eine dauerhafte Senkung der
+    # Verdachtgefahr, die sonst keine reguläre Option kann. Preis: Bürokratie –
+    # und 'gierig': jede weitere Pfründe kostet, was die vorige gekostet hat,
+    # noch einmal obendrauf (14 → 28 → 42). Die erste ist ein Schnäppchen, die
+    # zweite ein Investment, die dritte kauft man nicht mehr.
+    ('Erschleiche dir ein Kanonikat',
+     [('geld', 14, False)],
+     [('geld', 3, 'inf'), ('kontakt', 2, 'inf')],
+     None, 1, {'zuege_3', 'gierig'}, [], [('verdacht', -1)]),
+                                                       # 14 +Zug 0.88 = 14.88 → 6.6+13.2=19.80, edge=1.33 (mit +8 für Verdachtgefahr −1: 1.87; gierig → sinkt je Nutzung)
 
     # Nachtmarkt am Kai: Dual im EDUKT – der Spieler zahlt, womit er will, und
     # wird Vorrat wählen. Deshalb zum MIN bepreist (34×0.65=22.1, nicht 28.05).
-    ('Nachtmarkt am Kai',
-     [(('vorrat', 'geld'), 34, False)],
-     [('kontakt', 15, False), ('verdacht', 2, False)],
-     None, 1, set(), []),                              # 22.1+2=24.1 → 30, edge=1.24
+    # Durchwache die Nacht am Kai: stärkste Kontaktquelle des Spiels, und der
+    # Preis ist genau der richtige – du hast NICHT GESCHLAFEN. Schwäche +1 heißt
+    # ein Schwächeanfall im Deck, der dich immer wieder Züge kostet. Die Nacht
+    # holt dich später ein.
+    ('Durchwache die Nacht am Kai',
+     [(('vorrat', 'geld'), 10, False)], [('kontakt', 10, False)],
+     None, 1, {'zuege_3'}, [], [('schwäche', +3)]),     # 8.25(Dual Ø) +Zug 0.88 +Schwäche 3×8=24 = 33.13 → 10×3=30, edge=0.91 (unter Band)
 
     # Hungerpredigt: Dual im PRODUKT – der Spieler nimmt sich Kontakte (2 > 1.5).
     # Deshalb zum MAX bepreist (12×2=24, nicht 21).
     ('Hungerpredigt',
-     [('vorrat', 30, False)],
-     [(('kultist', 'kontakt'), 12, False)],
+     [('vorrat', 20, False)],
+     [(('kultist', 'kontakt'), 8, False)],
      None, 1, set(), []),                              # 18.2+3=21.2 → 24, edge=1.13
 
     # Verbring eine Nacht im Sperrarchiv: der bestochene Archivar lässt dich
     # hinein – und du kommst vier Tage später wieder raus. zuege_5 = der eigene
     # Zug plus vier automatisch bestätigte (Anzeige „5 Züge").
     ('Verbring eine Nacht im Sperrarchiv',
-     [('kontakt', 5, False), ('geld', 6, False)], [('wissen', 23, False)],
-     None, 1, {'zuege_5'}, []),                        # 16+4×4=32 → 34.5, edge=1.08
+     [('kontakt', 5, False), ('geld', 5, False)], [('wissen', 6, False)],
+     None, 1, {'zuege_5'}, []),                        # 5×3+5=20 +Zug 1.49 = 21.49 → 6×4=24, edge=1.12
 
     # Festmahl für den Kommissar: er isst die Speisekammer leer (Vorratsgefahr
     # +1) und vergisst dabei sehr viel. Reine Verdachtsenke – rührt die
     # Verdacht-GEFAHR bewusst nicht an, nur die Ressource.
     ('Festmahl für den Kommissar',
-     [('vorrat', 24, False), ('kontakt', 4, False), ('verdacht', 35, False)], [],
+     [('vorrat', 16, False), ('kontakt', 3, False), ('verdacht', 23, False)], [],
      None, 1, set(), [], [('vorrat', +1)]),            # 35 → 15.6+8+8=31.6, edge=1.11
 
     # Gib die Heiltümer zurück: Diebesgut als „Fund" melden – Ermittlung
     # versandet, Finderlohn, und die öffentliche Geste macht respektabel.
     ('Gib die Heiltümer zurück',
-     [('reliquie', 4, False), ('verdacht', 10, False)],
-     [('geld', 8, False), ('kontakt', 4, False)],
+     [('reliquie', 3, False), ('verdacht', 7, False)],
+     [('geld', 5, False), ('kontakt', 3, False)],
      None, 1, set(), []),                              # 10+8+8=26 → 20, edge=1.30
 
     # Streue Salz auf die Schwelle: Panikknopf in Vorrat-Währung, parallel zum
     # Großen Sühneopfer (das in Kultisten/Reliquien zahlt). Bewusst weit unter
-    # Edge 1 – Gefahrensenkung ist im Spiel grundsätzlich teuer.
+    # Edge 1 – Gefahrensenkung ist im Spiel grundsätzlich teuer. 'gierig': das
+    # Salz wirkt beim ersten Mal, danach kennt die Schwelle den Trick
+    # (30 → 60 → 90) – kein Dauer-Panikknopf.
     ('Streue Salz auf die Schwelle',
      [('vorrat', 30, False)], [],
-     None, 1, set(), [], [('max_res', -1)]),           # 8 → 19.5, edge=0.41
+     None, 1, {'gierig'}, [], [('max_res', -1)]),      # 8 → 19.5, edge=0.41 (sinkt je Nutzung)
 
     # Lies die Litanei rückwärts: einmaliges Umdrehen+Kaufen einer FREMDEN
     # Option. Die Zielkarte wird dabei NICHT verändert – Edukt/Produkt und die
     # Gefahr-Deltas werden nur bei der Auswertung invertiert gelesen.
+    # Schwelle 7 – rückwärts lesen kann nur, wer die Litanei kennt.
     ('Lies die Litanei rückwärts',
-     [('wissen', 6, False), ('vorrat', 14, False)], [('verdacht', 6, False)],
+     [('wissen', 7, 'req')], [],
      'flip_buy_once', 1, {'benötigt_blutmond', 'ganzer_zug'}, []),
                                                        # offene Mechanik, bewusst teuer
 
@@ -657,6 +774,25 @@ BASE_OPTION_DATA = [
     ('Kornkammer der Diözese',
      [('geld', 10, False)], [('vorrat', 20, False)],
      None, 1, {'vergänglich', 'liegt_oben'}, []),      # 10 → 13, edge=1.30
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # DER BROTERWERB – die Jobkarte
+    # ══════════════════════════════════════════════════════════════════════════
+    # Die einzige Karte mit 'in_starthand': sie liegt garantiert im Startdeck
+    # und dank 'liegt_oben' nach jedem Mischen ganz vorne. Sie hat weder Edukt
+    # noch Produkt – ihr ganzer Inhalt ist die Wahl: einer von sechs Berufen
+    # ERSETZT sie in-place (kein Abwurf), und der Beruf bleibt danach für immer
+    # im Umlauf. Bis der Spieler wählt, kommt das Angebot bei jedem Mischen
+    # wieder ('bleibt_im_umlauf' + 'liegt_oben').
+    #
+    # Edge-Bewertung: keine. Die Karte selbst tauscht nichts – die Bilanz steckt
+    # in den sechs Berufen (siehe INSERT_CARD_DATA, Abschnitt BERUFE).
+    ('Mein täglich Brot?',
+     [], [],
+     None, 1, {'bleibt_im_umlauf', 'liegt_oben', 'in_starthand'},
+     [WahlWirdZu(['job_tageloehner', 'job_matrose','job_selbstversorger', 'job_grube',
+                  'job_dockarbeiter', 'job_horcher'])], [],
+     _TAG_JOB),
 ]
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -669,7 +805,7 @@ BASE_OPTION_DATA = [
 GROSSE_OPTIONEN = [
     # bestehende
     'Schwarze Prozession',
-    'Fackelzug zum Rathaus',
+    'Stürme die Stadtkasse',
     'Auferweckung der Namenlosen',
     'Speisung der Fünfzehn',
     'Feuer im Ostflügel',
@@ -677,9 +813,9 @@ GROSSE_OPTIONEN = [
     'Plündere das Heiligtum',
     'Götzendienst',
     # 2. Welle
-    'Lebenswerk',
-    'Pfründe beim Domkapitel',
-    'Nachtmarkt am Kai',
+    'Der Einfall meines Lebens',
+    'Erschleiche dir ein Kanonikat',
+    'Durchwache die Nacht am Kai',
     'Hungerpredigt',
     'Verbring eine Nacht im Sperrarchiv',
     'Festmahl für den Kommissar',
@@ -687,6 +823,46 @@ GROSSE_OPTIONEN = [
     'Streue Salz auf die Schwelle',
     'Lies die Litanei rückwärts',
     'Kornkammer der Diözese',
+]
+
+# ─────────────────────────────────────────────────────────────────────────────
+# TUTORIAL_OPTION_DATA – die Übungskarten des Tutorials
+#
+# Bewusst eigene, sehr billige Karten: Teil 1 des Tutorials soll seine zwei
+# Reliquien in wenigen Zügen erreichen, dafür taugt keine Karte aus dem echten
+# Kurs. Sie stehen HIER statt inline im Tutorialcode, damit sie eine Quelle
+# haben, die auch das Übersetzungs-Audit findet (_dev/_check_translations.py).
+#
+# TUTORIAL_CHOICE_PAIRS bündelt sie zu Wahlkarten – genau wie im echten Spiel,
+# wo fast jede einfache Option als Hälfte einer Wahlkarte hereinkommt. Das
+# erste Paar (Index 0) ist die Demokarte des Wahlkarten-Kapitels; die übrigen
+# vier bilden das Startdeck.
+# ─────────────────────────────────────────────────────────────────────────────
+TUTORIAL_OPTION_DATA = {
+    # Demo-Paar: die allererste Karte, die der Spieler zu Gesicht bekommt.
+    # Beide Hälften kosten 1 und geben 2 – der Unterschied ist allein die
+    # Ressource, damit die Wahl auf einen Blick lesbar ist.
+    'Tagesmarkt':           ([('geld',    1, False)], [('vorrat',  2, False)]),
+    'Kanzelrede':           ([('vorrat',  1, False)], [('kultist', 2, False)]),
+    # Startdeck
+    'Günstige Lieferung':   ([('geld',    1, False)], [('vorrat',  2, False)]),
+    'Anwerbung':            ([('geld',    1, False)], [('kultist', 2, False)]),
+    'Kultpredigt':          ([('vorrat',  2, False)], [('kultist', 3, False)]),
+    'Fundus auffüllen':     ([('geld',    1, False)], [('vorrat',  1, False),
+                                                       ('kultist', 1, False)]),
+    'Verborgene Gabe':      ([('vorrat',  2, False)], [('reliquie', 1, False)]),
+    'Kultopfer':            ([('kultist', 2, False)], [('reliquie', 1, False)]),
+    'Ritualvorbereitungen': ([('geld',    2, False)], [('kultist', 2, False),
+                                                       ('wissen',  2, False)]),
+    'Reichliches Kultopfer':([('kultist', 3, False)], [('reliquie', 2, False)]),
+}
+
+TUTORIAL_CHOICE_PAIRS = [
+    ('Tagesmarkt',           'Kanzelrede'),            # Demokarte
+    ('Günstige Lieferung',   'Anwerbung'),             # gleicher Preis, andere Ware
+    ('Kultpredigt',          'Fundus auffüllen'),      # viel auf einmal vs. breit
+    ('Verborgene Gabe',      'Kultopfer'),             # dieselbe Reliquie, zwei Wege
+    ('Ritualvorbereitungen', 'Reichliches Kultopfer'), # aufbauen vs. abkassieren
 ]
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -793,8 +969,7 @@ OPERATION_STUFE = {
     # Untergrundpresse (Kellerverlag)
     'kellerverlag_druckerei': 2, 'kellerverlag_netz': 2,
     'kellerverlag_druckerei_bereit': 3, 'kellerverlag_netz_bereit': 3,
-    # Aufstand (3b ist Gefahr → keine Operation)
-    # aufstand_eskalation und aufstand_3a sind jetzt Gefahren (keine Operationen)
+    # Aufstand (aufstand_eskalation und 3b sind Gefahren → keine Operationen)
     # 'buergerkrieg_dauert_an' steht BEWUSST nicht hier: es ist keine nutzbare
     # Stufe, sondern eine passive Dauerkarte (die Frucht von 3c). Ein Eintrag
     # hier würde ihr 'operation' aufzwingen, und weil 'operation' in
@@ -851,14 +1026,28 @@ JOSHUA_OPERATIONEN = {
 # Mitglieder flackern rot (siehe gamestate._trigger_kombi_flash).
 #   members     – Insert-Keys der zusammengehörigen Karten (das „a + b + …")
 #   folgekarten – was beim vollständigen Kombinieren entsteht (das „= d")
-#   formel      – kurze Anzeigezeile unten auf der Karte
+#   formel_teile– die Anzeigezeile als TOKEN-Liste statt als fertiger Satz:
+#                 ein String ist ein Operator ('+', '='), ein Paar
+#                 (kurzname, insert_key) ist ein Kartenverweis. Nur so kann der
+#                 Renderer jeden Namen einzeln hoverbar machen (Hover zeigt die
+#                 gemeinte Karte) – als ein einziger übersetzter Satz war die
+#                 Zeile stumm: „Verbreiten" und „Beschlagnahmung" nannten
+#                 Karten, die man nirgends nachschlagen konnte.
+#                 Die Kurznamen sind absichtlich kurz (die vollen Kartennamen
+#                 sprengen die Kartenbreite) und werden einzeln übersetzt.
 # ─────────────────────────────────────────────────────────────────────────────
 KOMBI_GROUPS = {
     'kellerverlag_fertig': {
         'members': ('kellerverlag_druckerei_bereit', 'kellerverlag_netz_bereit'),
         'folgekarten': (Lege('beschlagnahmung'),
                         Lege('kellerverlag_kopieren')),
-        'formel': 'Druckerei + Netzwerk = Verbreiten + Beschlagnahmung',
+        'formel_teile': (('Druckerei',      'kellerverlag_druckerei_bereit'),
+                         '+',
+                         ('Netzwerk',       'kellerverlag_netz_bereit'),
+                         '=',
+                         ('Verbreiten',     'kellerverlag_kopieren'),
+                         '+',
+                         ('Beschlagnahmung', 'beschlagnahmung')),
     },
 }
 # Reverse-Map: Insert-Key → Gruppen-ID (in make_insert_card auf die Karte gesetzt).
@@ -874,6 +1063,27 @@ KOMBI_OF = {m: gid for gid, g in KOMBI_GROUPS.items() for m in g['members']}
 # und renderer (draw_spiegel_schliff_product).
 # ─────────────────────────────────────────────────────────────────────────────
 SPIEGEL_SCHLIFF_BASIS = 25
+
+# ─────────────────────────────────────────────────────────────────────────────
+# RASEREI – Eremiten-Sondergefahr. Drei Zahlen, eine Quelle:
+#   RASEREI_KOSTEN            = feste Dual-Menge vorrat/kultist im Edukt.
+#                               (Früher dynamisch = aktuelle Kultistenzahl; das
+#                               machte die Karte bei vollem Stall unbezahlbar.)
+#   RASEREI_VERDACHT_JE_KULTIST = Verdacht je Kultist, den man statt Vorrat wirft.
+#   RASEREI_BASIS             = Grundzahl der beim Reshuffle eingemischten
+#                               Raserei; dazu kommen Vorrat-Gefahrenlevel und
+#                               die Kultistenzahl zum Zeitpunkt des Reshuffles.
+# Gelesen von gamestate (_fire_card_creation_effects, _apply_slot_card,
+# preview_after_selection) und renderer (draw_raserei_product).
+# ─────────────────────────────────────────────────────────────────────────────
+RASEREI_KOSTEN              = 3
+RASEREI_VERDACHT_JE_KULTIST = 10
+RASEREI_BASIS               = 2
+
+# Was das Auskurieren EINER Wunde kostet (plus einen ganzen Zug, s. Flag
+# zuege_1 auf 'meine_wunde'). EINZIGE Quelle: das Edukt der Wundenkarte, ihr
+# Tooltip und der Tutorialtext lesen alle von hier.
+WUNDE_HEIL_VORRAT = 10
 
 # ─────────────────────────────────────────────────────────────────────────────
 # INSERT_CARD_DATA – Karten, die durch Optionen ins Deck eingefügt werden
@@ -911,6 +1121,11 @@ INSERT_CARD_DATA = {
             'Danach geht diese Karte auf die Ablage.'},
     },
 
+    # 'vergänglich': die Erleuchtung überdauert ihren Durchlauf nicht. Sie ist
+    # passiv, kann also nie genutzt werden – der Push-off ist ihr einziger
+    # Ausgang, und dort wird sie zerstört (X) statt ins Archiv zu wandern. Ein
+    # Archiv voller abgebrannter Erleuchtungen ergab keinen Sinn: dort holt man
+    # Karten zurück, und zurückholen lässt sich ein Augenblick nicht.
     'erleuchtung': {
         'type': 'option',
         'name': 'Erleuchtung',
@@ -918,7 +1133,7 @@ INSERT_CARD_DATA = {
         'outputs': [],
         'extra': 'erleuchtung',
         'uses': 1,
-        'flags': {'passiv', 'immer_sichtbar'},
+        'flags': {'passiv', 'immer_sichtbar', 'vergänglich'},
     },
     'erleuchtung_plus': {
         'type': 'option',
@@ -928,6 +1143,230 @@ INSERT_CARD_DATA = {
         'extra': 'erleuchtung_discard',
         'uses': 1,
         'flags': {'immer_sichtbar', 'einmalig'},
+    },
+
+    # ── BERUFE – die sechs Ergebnisse von „Mein täglich Brot?" ────────────────
+    # Alle sechs sind gleich gebaut: kein Edukt, Ertrag aus dem Nichts, bezahlt
+    # allein in ZÜGEN (zuege_N = der eigene Zug plus N−1 automatische). Alle
+    # bleiben_im_umlauf – also / (Nutzung) und / (ungenutzt): der Beruf geht nie
+    # verloren, er kommt jeden Deckumlauf wieder.
+    # uses = UNBEGRENZT: ein Beruf nutzt sich nicht ab. Er bleibt nach der
+    # Nutzung im Slot und lässt sich in jeder Runde erneut ausüben, solange das
+    # Förderband ihn nicht hinausgeschoben hat. Wie oft das pro Auftritt gelingt,
+    # regelt allein seine Zugzahl: ein 8-Züge-Beruf rückt je Nutzung um acht
+    # Slots weiter, ein 3-Züge-Beruf nur um drei.
+    #
+    # Die Wahl ist EINMALIG und ENDGÜLTIG (WahlWirdZu ersetzt die Jobkarte
+    # in-place) – der gewählte Beruf begleitet die ganze Partie.
+    #
+    # BEWERTUNG (Edge-Formel; ZUGPREIS = 0,40 · 1,3^n für n GANZE Züge, also
+    # fast gratis bei ein paar Zügen und erst bei langen Karten wirklich teuer;
+    # eine Wunde zählt wie eine Gefahrenstufe mit −8). Stand 2026-08-09,
+    # nachgerechnet mit dem Faktor 0,40 (vorher 0,50). Gegenprobe der Formel an
+    # den geeichten zuege_-Karten: Sperrarchiv 1.12, Kanonikat 1.33, Einfall
+    # meines Lebens 1.34 – alle im Zielband 1.05–1.35. Der kleinere Faktor
+    # verschiebt diese Karten kaum (ihre Kosten stecken in Ressourcen), die
+    # Berufe dagegen um rund ein Viertel: sie zahlen ja NUR in Zügen.
+    #
+    #   Beruf             n  Zugpreis  Sonst.  Kosten  Ertrag              Edge  Pkt/Zug
+    #   Grube             1     0.52    −8 Wunde  8.52  3 kontakt  = 9.00   1.06    9.00
+    #   Selbstversorger   2     0.68      –      0.68  1 vorrat∞  = 1.43   2.12    0.72
+    #   Tagelöhner        3     0.88      –      0.88  2 geld     = 2.00   2.28    0.67
+    #   Dockarbeiter      4     1.14    −1 Verd.  2.14  1 reliquie = 5.00   2.33    1.25
+    #   Matrose           8     3.26      –      3.26  8 geld     = 8.00   2.45    1.00
+    #   Horcher           4     1.14      –      1.14  1 wissen   = 4.00   3.50    1.00
+    #
+    # Wollte man jeden Beruf aufs Zielband 1,10 zwingen, dürften die Erträge nur
+    # wert sein: Grube 9,37 · Selbstversorger 0,74 · Tagelöhner 0,97 ·
+    # Dockarbeiter 2,35 · Matrose 3,59 · Horcher 1,26.
+    # Im Beltane-Modus verdoppelt cards.make_insert_card alle Erträge; dort
+    # verdoppeln sich auch diese Edges (s. difficulty.job_output_factor).
+    #
+    # Nach dem Ausgleich vom 2026-08-09 (Selbstversorger 3→2 Züge, Horcher
+    # 3→4 Züge, Dockarbeiter +1 Verdacht ins Produkt) liegen fünf der sechs
+    # eng beieinander (1,06–2,45). Einziger verbliebener AUSREISSER ist der
+    # HORCHER mit 3,50 – und der Grund ist nicht die Zahl, sondern die Ressource:
+    # Wissen ist keine Währung, sondern eine Stufe, die der Schließer jeden
+    # Umlauf halbiert. Ein dauerhafter Hahn hält den Wissensstand allein schon
+    # auf der Höhe der Slot-Schwellenleiter.
+    #
+    # Der zweite, ehrlichere Vergleich steht in der letzten Spalte: Ertrag JE
+    # ZUG. Daran gemessen liegen alle sechs zwischen 0,67 und 1,25 (die Grube
+    # außen vor, sie zahlt ja nicht in Zügen) – ein Zug in einer echten Option
+    # ist deutlich mehr wert. Das ist die Bremse, die die Edge-Spalte nicht
+    # zeigt: der Beruf bleibt der Notnagel für die tote Hand.
+    #
+    # Zwei weitere Stellen, an denen die Zahl das Bild verfehlt – bewusst so
+    # stehengelassen, nicht vergessen:
+    #
+    # DIE GRUBE ist die einzige, deren Kosten nicht aus Zügen bestehen, und
+    # sieht mit 1.06 deshalb am zahmsten aus. Sie zahlt aber in KONTAKT, laut
+    # Ressourcen-Profil der strukturell knappsten Ressource (Kaufkurse
+    # 0.80–0.88), und ist die einzige bestandsunabhängige Quelle davon: kein
+    # Edukt, nur eine Wunde. Rechnet man deren Heilung mit (WUNDE_HEIL_VORRAT
+    # + 1 Zug), steht ein dauerhafter Wechselkurs Vorrat→Kontakt. Dazu läuft
+    # ihre Wunde über _begleiter_delta, wird also von einem Wächter abgefangen
+    # – mit Wächter im Feld ist sie zehnmal ein reiner Gewinn ohne Nachteil.
+    #
+    # DER SELBSTVERSORGER sieht je Zug am schwächsten aus (0,72) und ist doch
+    # der einzige Beruf, der KOMPOUNDIERT: jede Nutzung legt dauerhaft eine
+    # ∞-Vorratskarte ins Deck, die ab dann jeden Umlauf zahlt. Der ×2.2-Faktor
+    # der Formel ist für einmalige Anschaffungen geeicht, nicht für einen
+    # unbegrenzten Hahn. Gegengewicht ist die Deckverstopfung.
+    #
+    # MATROSE vs. TAGELÖHNER – dieselbe Ressource, zwei Rhythmen. Der
+    # Durchsatz auf dem 12-Slot-Band: der Tagelöhner kostet 3 Bandplätze je
+    # Auszahlung, arbeitet also pro Auftritt bis zu viermal (≈8 Geld je Umlauf),
+    # der Matrose 8 – er kommt auf zwei Heuern (≈16 Geld), braucht dafür aber
+    # auch mehr Züge. Je Zug liegt er damit vorn (1,00 zu 0,67). Sein Preis ist
+    # die Blindzeit: sieben automatische Zugbestätigungen ohne Eingriffs-
+    # möglichkeit schieben fast die gesamte sichtbare Hand ungenutzt hinaus und
+    # lassen die Gefahren weiterlaufen. Er ist damit kein besserer Tagelöhner,
+    # sondern ein anderes Werkzeug: der Klumpen für den einen großen Kauf.
+    'job_tageloehner': {
+        'type':    'option',
+        'name':    'Tagelöhner',
+        'inputs':  [],
+        'outputs': [('geld', 2, False)],
+        'uses':    UNBEGRENZT,
+        'flags':   {'bleibt_im_umlauf', 'zuege_3'},
+        'display_tags': {
+            'Beruf':
+                'Habe ich heute ein paar Stunden? Ich könnte mich ausbeuten lassen.',
+        },
+    },
+    
+    # Der Matrose ist der Gegenentwurf zum Tagelöhner: dieselbe Ressource, aber
+    # als KLUMPEN statt als Rinnsal. Er ist der einzige Beruf, dessen Zugzahl
+    # (10) fast die ganze Bandlänge (SLOT_COUNT = 12) frisst – eine Heuer, und
+    # das Band ist durchgelaufen. Genau das ist sein Charakter: man ist eben weg.
+    'job_matrose': {
+        'type':    'option',
+        'name':    'Matrose',
+        'inputs':  [],
+        'outputs': [('geld', 8, False)],
+        'uses':    UNBEGRENZT,
+        'flags':   {'bleibt_im_umlauf', 'zuege_8'},
+        'display_tags': {
+            'Beruf':
+                'Eine Heuer, eine Fahrt. Wenn ich wiederkomme, liegt hoffentlich '
+                'ein Stein noch auf dem anderen.',
+        },
+    },
+
+    'job_selbstversorger': {
+        'type':    'option',
+        'name':    'Selbstversorger',
+        'inputs':  [],
+        'outputs': [('vorrat', 1, 'inf')],
+        'uses':    UNBEGRENZT,
+        'flags':   {'bleibt_im_umlauf', 'zuege_2'},
+        'display_tags': {
+            'Beruf':
+                'Man erntet, was man sät. Immer wieder.',
+        },
+    },
+
+    'job_grube': {
+        'type':    'option',
+        'name':    'Aufpasser in der Grube',
+        'inputs':  [],
+        'outputs': [('kontakt', 3, False)],
+        'uses':    UNBEGRENZT,
+        'flags':   {'bleibt_im_umlauf', 'zuege_1'},
+        'danger_mods': [Gefahr('verletzung', +1)],
+        'display_tags': {
+            'Beruf':
+                'Hier treffen Fäuste auf Fäuste, manchmal auf Nasen, alles gegen Geld oder Bier. Tja, man lernt hier so einiges Gesindel kennen. Ich soll den Laden zusammenhalten und notfalls eine ausbrechende Faust gewaltsam stoppen.',
+        },
+    },
+
+    'job_dockarbeiter': {
+        'type':    'option',
+        'name':    'Dockarbeiter',
+        'inputs':  [],
+        # Der Verdacht steht im PRODUKT, nicht im Edukt: du BEKOMMST ihn.
+        # Diebesgut aus zerbrochenen Kisten bleibt nicht unbemerkt.
+        'outputs': [('reliquie', 1, False), ('verdacht', 1, False)],
+        'uses':    UNBEGRENZT,
+        'flags':   {'bleibt_im_umlauf', 'zuege_4'},
+        'display_tags': {
+            'Beruf':
+                'Aus Übersee kommen seltsame Kisten, und '
+                'nicht alles, was aus einer zerbrochenen fällt, wird vermisst.',
+        },
+    },
+
+    'job_horcher': {
+        'type':    'option',
+        'name':    'Horcher auf eigene Faust',
+        'inputs':  [],
+        'outputs': [('wissen', 1, False)],
+        'uses':    UNBEGRENZT,
+        'flags':   {'bleibt_im_umlauf', 'zuege_4'},
+        'display_tags': {
+            'Beruf':
+                'Der Horcher an der Wand - '
+                'Hält bald den Hebel in der Hand.',
+        },
+    },
+
+    # ── Schwächeanfall – Begleitkarte der Schwäche-Kaskade ────────────────────
+    # Entsteht bei JEDER Schwäche-Stufe einmal. Passiv, also nie benutzbar –
+    # ihre Züge feuern ausschließlich beim ungenutzten Rausschieben (siehe
+    # gamestate._arrive_destroyed_effects). Bleibt im Umlauf, bis die
+    # Schwäche-Gefahr einmal abgewendet wird; dann zerspringen alle Anfälle.
+    'schwaecheanfall': {
+        'type':    'option',
+        'name':    'Ein Schwächeanfall',
+        'inputs':  [],
+        'outputs': [],
+        'uses':    1,
+        # NICHT passiv: der Anfall lässt sich ausschlafen. abnutzung = verbraucht
+        # sich nur bei Nutzung; ungenutzt bleibt er im Umlauf und kostet dort
+        # weniger (zuege_ungenutzt_3), dafür bei jedem Durchlauf erneut.
+        'flags':   {'bleibt_im_umlauf', 'abnutzung', 'zuege_6',
+                    'zuege_ungenutzt_3', 'immer_sichtbar'},
+        'display_tags': {
+            'Schwächeanfall':
+                'Nutzen = ausschlafen: kostet 5 Züge, dann ist der Anfall für '
+                'immer weg. Liegen lassen kostet nur 3 Züge – aber bei jedem '
+                'Umlauf aufs Neue.',
+        },
+    },
+
+    # ── Meine Wunde – Vorlage für den 12er-Wundenpool ─────────────────────────
+    # EINE Datenquelle für Name und Tooltip; cards.make_wunde_card baut daraus
+    # die 12 Exemplare und stempelt nur den Fixplatz (1–12) auf. Nie direkt per
+    # Folgekarte platziert – gamestate._place_wunde ist der einzige Erzeuger.
+    #
+    # Der Heilpreis steht in WUNDE_HEIL_VORRAT (oben) und wird von dort in das
+    # Edukt UND in den Tooltip eingesetzt. Er stand früher dreifach im Klartext
+    # – im Edukt, im Tooltip und im Tutorialtext – und lief prompt auseinander:
+    # das Edukt sagte 10, die beiden Texte 7, und das Tutorial legte 7 Vorrat
+    # bereit, mit denen sich die Wunde gar nicht heilen ließ.
+    'meine_wunde': {
+        'type':    'option',
+        'name':    'Meine Wunde',
+        'inputs':  [('vorrat', WUNDE_HEIL_VORRAT, False)],
+        'outputs': [],
+        'uses':    1,
+        # NICHT passiv: die Wunde lässt sich auskurieren (WUNDE_HEIL_VORRAT + 1 Zug,
+        # danach kehrt sie ins Wunden-Deck zurück – s. gamestate._finalize_commit).
+        # Der Preis liegt bewusst im MATERIAL statt in der Zeit: so kostet die
+        # Verletzungskaskade Vorrat und die Schwächekaskade Züge, und die beiden
+        # bleiben unterscheidbar. Fester Preis, absichtlich nicht mit der Zahl
+        # der Wunden skalierend.
+        # abnutzung = verbraucht sich nur bei Nutzung. immer_sichtbar, weil sie
+        # nie verdeckt liegen soll – sie blockiert ja sichtbar einen Platz.
+        'flags':   {'bleibt_im_umlauf', 'abnutzung', 'zuege_1', 'immer_sichtbar'},
+        'display_tags': {
+            'Meine Wunde':
+                'Blockiert dauerhaft ihren Slot – andere Karten überspringen '
+                f'ihn. Auskurieren kostet {WUNDE_HEIL_VORRAT} Vorrat und 1 Zug, '
+                'danach ist der Platz wieder frei und die Wunde geht zurück '
+                'ins Deck.',
+        },
     },
 
     # ── Leergeräumter Friedhof – Nachfolger der Auferweckung der Namenlosen ────
@@ -960,7 +1399,9 @@ INSERT_CARD_DATA = {
                 'Liegt fest auf Speicher 2 – ohne Geld-Voraussetzung. Sollte '
                 'dort schon eine Karte liegen, wird sie weggeschoben.',
             '…Also spreche ich':
-                'Solange diese Karte sichtbar liegt, bringt jeder Zug +1 Kultist.',
+                'Solange diese Karte sichtbar liegt, bringt jeder Zug '
+                '+1 Kultist. Die automatischen Züge einer Zug-Karte zählen '
+                'mit – eine „5 Züge"-Karte predigt fünfmal.',
         },
         'folgekarten': [],
     },
@@ -974,6 +1415,11 @@ INSERT_CARD_DATA = {
         'extra': None,
         'uses': 1,
         'flags': {'passiv', 'immer_sichtbar', 'bleibt_im_umlauf', 'schließer'},
+        'display_tags': {
+            'Eine Vorahnung':
+                'Keine meiner Schäfchen sollten sich heute Nacht im Stall '
+                'befinden.',
+        },
         'folgekarten': [Entferne('sie_lauschen_mir'),
                         WirdZu('morgengrauen')],
     },
@@ -1002,10 +1448,12 @@ INSERT_CARD_DATA = {
     'raserei': {
         'type':    'danger',
         'name':    'Raserei',
-        'inputs':  [],   # dynamisch: (('vorrat','kultist'), max(1,kultisten), False)
-        'outputs': [],   # dynamisch: ('verdacht', 5×kultisten_gewählt, False)
+        # Edukt ist FEST: 3 Einheiten Dual vorrat/kultist. Wer mit Vorrat
+        # bezahlt, kommt sauber davon; wer Kultisten wirft, zahlt im Produkt.
+        'inputs':  [(('vorrat', 'kultist'), RASEREI_KOSTEN, False)],
+        'outputs': [],   # dynamisch: ('verdacht', 10×kultisten_gewählt, False)
         'flags':   {'einmalig', 'raserei_dynamic',
-                    'unsägliches_verlangen', 'liegt_unten'},
+                    'unsägliches_verlangen'},
         'display_tags': {
             'Unsägliches Verlangen':
                 'Je mehr Beute ich sehe, desto größer wird mein Hunger',
@@ -1030,6 +1478,28 @@ INSERT_CARD_DATA = {
         'folgekarten': [],
     },
 
+    # ── Startkarte Gefallener Engel – „die Abreise läuft bereits" ─────────────
+    # Rein deklarativ: sie hat keinen Effekt und keine Kosten. Ihr einziger
+    # Zweck ist, dem Spieler die schon zu Spielbeginn gestartete Abreise zu
+    # erklären (die Abreise selbst schaltet gamestate._apply_character an).
+    # liegt_oben, damit sie im ersten Zug erscheint; immer_sichtbar, weil sie
+    # sonst hinter der Wissensschwelle von Slot 1 verdeckt läge und ihre
+    # einzige Aufgabe gar nicht erfüllen könnte. einmalig: sie ist eine
+    # Ansage, keine Dauerkarte – nach dem ersten Herausschieben ist sie weg.
+    'euch_geb_ich_nimmer_her': {
+        'type':    'option',
+        'name':    "Euch geb' ich nimmer her",
+        'inputs':  [],
+        'outputs': [],
+        'extra':   None,
+        'uses':    1,
+        'flags':   {'passiv', 'immer_sichtbar', 'liegt_oben', 'einmalig'},
+        'display_tags': {
+            'Mein Los': 'Etwas ist mir auf der Spur. Ich sollte aufbrechen.',
+        },
+        'folgekarten': [],
+    },
+
     # ── Tutorial-Operation (nur im Tutorial-Modus) ────────────────────────────
 
     # Startkarte: Investment
@@ -1050,7 +1520,7 @@ INSERT_CARD_DATA = {
         'type': 'option',
         'name': 'Ritual: Stille Zeremonie',
         'inputs':  [('kultist', 2, False)],
-        'outputs': [('reliquie', 1, False), ('wissen', 2, False)],
+        'outputs': [('reliquie', 1, False), ('wissen', 1, False)],
         'extra': None,
         'uses': 1,
         'flags': {'operation'},
@@ -1104,7 +1574,7 @@ INSERT_CARD_DATA = {
         'name': 'Großgemeinde',
         'display_tags': _TAG_KIRCHENBAU,
         'inputs':  [],
-        'outputs': [('kultist', 14, 'inf'), ('verdacht', 4, 'inf')],
+        'outputs': [('kultist', 12, 'inf')],
         'extra': None,
         'uses': 1,
         'flags': {'operation'},
@@ -1164,6 +1634,11 @@ INSERT_CARD_DATA = {
     #         | Durch Sternenwissen erzwingen (wissen5 + reliquie1, kein Blutmond)
     # S3 (je): Den Trabanten anhalten (kostenlos)
     #     → blutmond_haelt_an auf Speicher 1  + Mond-Gefahr Lv.1 + Schwäche×5
+    #
+    # Was die Mond-Gefahr danach tut, steht in cards.make_danger_card: sie ist
+    # auf JEDER Stufe passiv (nicht abwendbar) und läuft hoch, bis sie ab Lv.4
+    # zum Schützer wird. Verbrauchst du dessen Leben, zieht der Blutmond weiter
+    # und blutmond_haelt_an verschwindet – der einzige Ausgang. Lv.5 ist tödlich.
 
     # ── Ritual des Trabanten – Stufe 1 (keine benötigt_blutmond!) ──────────────
     'ritual_trabant': {
@@ -1183,13 +1658,13 @@ INSERT_CARD_DATA = {
         'type': 'option',
         'name': 'Im Namen der Blutgötter',
         'display_tags': _TAG_TRABANT,
-        'inputs':  [('reliquie', 1, False)],
+        'inputs':  [],
         'outputs': [],
         'extra':   None,
         'uses':    1,
         'flags': {'ritual', 'benötigt_blutmond', 'operation'},
         'folgekarten': [Lege('trabant_stillstand')],
-        'danger_mods':  [GefahrHoch('verletzung', 1)],
+        'danger_mods':  [GefahrHoch('verletzung', 2)],
         'ritual_gruppe': 'trabant',
     },
     # Pfad B – Sternenwissen (Stufe 2, kein benötigt_blutmond)
@@ -1197,7 +1672,9 @@ INSERT_CARD_DATA = {
         'type': 'option',
         'name': 'Durch Sternenwissen erzwingen',
         'display_tags': _TAG_TRABANT,
-        'inputs':  [('wissen', 5, False), ('reliquie', 1, False)],
+        # Schwelle 6 – Sternenwissen besitzt man, man gibt es nicht aus. Teurer
+        # als Pfad A (1 Reliquie), dafür ohne Blutmond-Gate und ohne Verletzung.
+        'inputs':  [('wissen', 6, 'req'), ('reliquie', 1, False)],
         'outputs': [],
         'extra':   None,
         'uses':    1,
@@ -1265,7 +1742,11 @@ INSERT_CARD_DATA = {
         'type': 'option',
         'name': 'Den Wächter aus altem Stein formen',
         'display_tags': _TAG_WAECHTER,
-        'inputs':  [(('wissen', 'vorrat'), 15, False)],
+        # Steinmaterial schleppen – oder wissen, wie man ihn formt. Volle 15 über
+        # die Schwelle deckbar: Wissen türmt sich im Spiel deutlich höher auf,
+        # als die Gleichgewichtsrechnung (Spitze ≈ 2×Einkommen) nahelegt – 30+
+        # sind erreichbar, also ist 15 ein echtes Angebot und keine Zierde.
+        'inputs':  [(('wissensschwelle', 'vorrat'), 15, False)],
         'outputs': [],
         'extra':   None,
         'uses':    1,
@@ -1377,6 +1858,8 @@ INSERT_CARD_DATA = {
         'folgekarten': [Lege('spiegel_weihen')],
         'ritual_gruppe': 'spiegel',
     },
+    # Letzte Stufe: der Spiegel entsteht – und zeichnet den, der ihn weiht.
+    # Zwei Schwarze Wunden, also zwei Slots, die für immer belegt bleiben.
     'spiegel_weihen': {
         'type': 'option',
         'name': 'Den Spiegel weihen',
@@ -1387,6 +1870,7 @@ INSERT_CARD_DATA = {
         'uses':    1,
         'flags': {'ritual', 'benötigt_blutmond', 'operation'},
         'folgekarten': [Lege('schwarzer_spiegel'), Lege('raecher_der_goetter')],
+        'schwarze_wunden': 2,
         'ritual_gruppe': 'spiegel',
     },
     # Resultat: passiver Spiegel – invertiert Gefahrenänderungen (2× pro Ressource, 9 Res)
@@ -1434,7 +1918,8 @@ INSERT_CARD_DATA = {
         'type': 'option',
         'name': 'Die Ketten schmieden und beschwören',
         'display_tags': _TAG_KETTEN,
-        'inputs':  [(('geld', 'wissen'), 10, False)],
+        # Schmiedelohn zahlen – oder wissen, wie man sie selbst schmiedet.
+        'inputs':  [(('geld', 'wissensschwelle'), 10, False)],
         'outputs': [],
         'extra':   None,
         'uses':    1,
@@ -1466,7 +1951,7 @@ INSERT_CARD_DATA = {
         'type': 'option',
         'name': 'Bringe einen Rächer der Götter endgültig zu Fall',
         'inputs':  [],
-        'outputs': [('vorrat', 5, False), ('wissen', 5, False), ('reliquie', 5, False)],
+        'outputs': [('vorrat', 5, False), ('wissen', 2, False), ('reliquie', 5, False)],
         'extra':   'bringe_raecher_zu_fall',
         'uses':    1,
         'flags': {'bleibt_im_umlauf', 'benötigt_blutmond', 'benötigt_raecher_in_ketten'},
@@ -1586,9 +2071,10 @@ INSERT_CARD_DATA = {
             'Ein bunter Hund in einer grauen Stadt':
                 'Wir werden bekannt. Ist dies sichtbar, sind alle Kultisten '
                 'in Produkten verdoppelt.',
-            'Objekt der Durchsuchungen':
-                'Dies ist, wonach sie her sind. Wird dies zerstört, '
-                'entferne eine Beschlagnahmung.',
+            # „Objekt der Durchsuchungen" steht NICHT mehr als Flag hier: das
+            # Entfernen der Beschlagnahmung passiert beim Push-off (vergänglich
+            # → zerstört, s. gamestate._arrive_destroyed_effects) und gehört
+            # damit nach der Leitregel in die Effektzeile unten, nicht nach oben.
         },
         'inputs':  [('reliquie', 1, False)],
         'outputs': [('kontakt', 4, 'inf'), ('geld', 5, 'inf')],   # Kontakt-∞ +25% (3→4)
@@ -1615,25 +2101,9 @@ INSERT_CARD_DATA = {
         'outputs': [],
         'flags': {'tödlich', 'einmalig'},
         'danger_for': 'aufstand',
-        'folgekarten': [Wahl(['aufstand_3a', 'aufstand_3b',
+        'folgekarten': [Wahl(['aufstand_3b',
                           'aufstand_3c', 'aufstand_3d'])],
         'danger_mods': [GefahrHoch('verletzung', 2)],
-    },
-    # Stufe 3a: Rote Diktatur – tödliche Dauergefahr, gibt Kultisten + Beschlagnahmung
-    #   raeterepublik_dynamic: Die 10 Kultisten gibt es nur, solange die
-    #   Beschlagnahmung noch ein Ziel hat (mind. eine ∞-Ressource außer Verdacht).
-    #   Ohne ∞-Ziel ist das Produkt leer – live über effective_outputs.
-    'aufstand_3a': {
-        'type': 'danger',
-        'name': 'Rote Diktatur',
-        'display_tags': _TAG_AUFSTAND,
-        'inputs':  [],
-        'outputs': [('kultist', 10, False)],
-        'flags': {'tödlich', 'raeterepublik_dynamic'},
-        'danger_for': 'aufstand',
-        'folgekarten': [Lege('beschlagnahmung')],
-        'danger_mods': [],
-        'leer_text': 'Du könntest aus dieser Karte Kapital schlagen, aber du besitzt keine begehrenswerten Produktionsmittel.',
     },
     # Stufe 3b: Bauernaufstand – tödliche gierige Dauergefahr
     #   CT_DANGER + tödlich: der Mob MUSS jede Runde gefüttert werden – kommt
@@ -1650,7 +2120,8 @@ INSERT_CARD_DATA = {
         'danger_for': 'aufstand',
         'gierig_step': 2,
     },
-    # Stufe 3c: Bürgerkrieg – keine Beute, 5× Dauerkarte auf Ablagestapel
+    # Stufe 3c: Bürgerkrieg anzetteln – keine Beute, legt die Dauerkarte
+    # "Der Bürgerkrieg dauert an" oben auf den Nachziehstapel.
     'aufstand_3c': {
         'type': 'option',
         'name': 'Bürgerkrieg',
@@ -1660,11 +2131,14 @@ INSERT_CARD_DATA = {
         'extra': None,
         'uses': 1,
         'flags': {'einmalig'},
-        'folgekarten': [LegeN('buergerkrieg_dauert_an', 5, 'ablage')],
+        'folgekarten': [Lege('buergerkrieg_dauert_an', 'nachziehstapel')],
         'danger_mods': [],
     },
     # Stufe 3d: Staatsstreich – Machtübernahme; schickt 3 Folgekarten ins Deck
     #   Einfügereihenfolge: pluendere_palast → ich_haue_ab → militaerantwort (ganz oben)
+    #   Die Gefahrenzeile („Razzia-Gefahr → Lv.5") steht bewusst ZULETZT: die
+    #   drei Folgekarten sind die eigentliche Handlung, der Verdacht ist ihr
+    #   Nachhall. Das erledigt der Rang der Setz-Effekte (s. _gefahr_effekte).
     'aufstand_3d': {
         'type': 'option',
         'name': 'Staatsstreich',
@@ -1684,7 +2158,10 @@ INSERT_CARD_DATA = {
 
     # ── Asyl-Netzwerk – Mittelknoten (Stufe 2, je 1 von 4 wählbar) ─────────────
     # Alle: uses=10 (bis zu 10 Aufnahmen), kostenlos, kein Produkt
-    # (Querulant: 1 Verdacht). einmalig → nach 10 Nutzungen weg.
+    # (Querulant: 1 Verdacht). einmalig → nach 10 Nutzungen weg – und ebenso
+    # ungenutzt: die Aufnahmestelle wandert NICHT ins Archiv, sondern vergeht
+    # (Ausgänge X / X). Dafür schlägt 'einmalig' in disposition_from_flags das
+    # 'operation' dieser Karten.
     # Jede Nutzung stuft die zugehörige statische Gefahr +1 (Max 10) via
     # danger_mods upgrade_n. Die Gefahren selbst stammen aus make_danger_card.
     'asyl_fluechtlinge': {
@@ -1806,8 +2283,8 @@ INSERT_CARD_DATA = {
                 'Bei Benutzung: wähle eine beliebige sichtbare Option – sie '
                 'erhält ab jetzt 20% Rabatt.',
             'Alte Freunde warten':
-                'Die anderen drei Freundschaften landen ganz unten in Weitere '
-                'Optionen.',
+                'Die anderen drei Freundschaften landen ganz unten in der '
+                'Fernen Zukunft.',
         },
         'folgekarten': [],
     },
@@ -1827,8 +2304,8 @@ INSERT_CARD_DATA = {
                 'Solange sichtbar: +3 Kontakt im Produkt jeder Nicht-Ritual-'
                 'Operation (Kirchenbau, Untergrundpresse, Großer Aufstand, Asyl).',
             'Alte Freunde warten':
-                'Die anderen drei Freundschaften landen ganz unten in Weitere '
-                'Optionen.',
+                'Die anderen drei Freundschaften landen ganz unten in der '
+                'Fernen Zukunft.',
         },
         'folgekarten': [],
     },
@@ -1849,13 +2326,14 @@ INSERT_CARD_DATA = {
             'Freundschaft: Gustav':
                 'Gustav setzt mir eine neue Identität auf.',
             'Alte Freunde warten':
-                'Die anderen drei Freundschaften landen ganz unten in Weitere '
-                'Optionen.',
+                'Die anderen drei Freundschaften landen ganz unten in der '
+                'Fernen Zukunft.',
         },
         'folgekarten': [],
     },
     # Rabia: passiv. Solange sie sichtbar liegt, erhalten ALLE Gottesoptionen
-    # live 20% Rabatt (rabatt_20). Wird sie unsichtbar, entfernt der Sync in
+    # UND alle abkaufbaren Gefahren live 20% Rabatt (rabatt_20, Ziele s.
+    # gamestate._rabia_ziel). Wird sie unsichtbar, entfernt der Sync in
     # _refresh_dynamic_cards den Rabatt wieder (Marker rabia_rabatt).
     'rabia': {
         'type': 'option',
@@ -1867,31 +2345,139 @@ INSERT_CARD_DATA = {
         'flags': {'passiv', 'bleibt_im_umlauf', 'rabia_aktiv', 'speicherbar'},
         'display_tags': {
             'Freundschaft: Rabia':
-                'Solange sichtbar: alle Gottesoptionen erhalten 20% Rabatt. Beim Mischen erhältst du eine Verletzung.',
+                'Solange sichtbar: alle Gottesoptionen und alle abwendbaren Gefahren erhalten 20% Rabatt. Beim Mischen erhältst du eine Verletzung.',
             'Alte Freunde warten':
-                'Die anderen drei Freundschaften landen ganz unten in Weitere '
-                'Optionen.',
+                'Die anderen drei Freundschaften landen ganz unten in der '
+                'Fernen Zukunft.',
         },
         'folgekarten': [],
     },
     # ── Großer Aufstand – neue Karten ──────────────────────────────────────────
 
-    # Dauerkarte: Ausnahmezustand – recycelt Standard-Edukte, lenkt Verdacht-Upgrades um
+    # Dauerkarte, aktiv: kein Passiv mehr. Edukt 10 Kultist + 10 Kontakt sind
+    # die "Bailout"-Kosten – wer zahlt, löscht die Karte einfach aus (Ausgang
+    # X, disposition 'abnutzung'). Wer sie stattdessen ungenutzt schiebt
+    # (Ausgang /, 'bleibt_im_umlauf' routet auf Ablage statt Archiv): DREI
+    # eigene Effektzeilen, alle bei Pushoff, alle übers Effektsystem (nicht
+    # als Chip oben):
+    #   1) Verdacht-Gefahr → Lv.0            (ungenutzt_danger_mods, generisch)
+    #   2) Beschlagnahmung-Karte zerstört    (ungenutzt_folgekarten, generisch)
+    #   3) N× zufällig ein Übeltäter ins Deck (buergerkrieg_ende-Flag, eigene
+    #      Effektzeile in cards.derive_effekte – kein Verb für "zufällig
+    #      mischen" vorhanden, daher wie schwarze_wunden/statisch_verdacht:
+    #      Flag steuert Wirkung UND Anzeige). N startet bei BUERGERKRIEG_START
+    #      und wächst mit JEDEM Push-off um 1 (Zähler card.buergerkrieg_n).
+    #      Die Effektzeile zeigt nur die aktuelle Zahl, ohne das Wachstum zu
+    #      erklären – wer die Karte ein zweites Mal sieht, sieht es selbst.
+    # Dispatch für 1+2+3 gemeinsam in gamestate._arrive_normal_landing
+    # (ungenutzt-Zweig).
     'buergerkrieg_dauert_an': {
         'type': 'option',
         'name': 'Der Bürgerkrieg dauert an',
-        'inputs':  [],
+        'inputs':  [('kultist', 10, False), ('kontakt', 10, False)],
         'outputs': [],
         'extra':   None,
         'uses':    1,
-        'flags':   {'passiv', 'immer_sichtbar', 'einmalig', 'ausnahmezustand'},
+        'flags':   {'abnutzung', 'bleibt_im_umlauf', 'immer_sichtbar',
+                    'liegt_oben', 'buergerkrieg_ende'},
+        'folgekarten': [],
+        'ungenutzt_folgekarten': [EntferneEins('beschlagnahmung')],
+        'danger_mods': [],
+        'ungenutzt_danger_mods': [GefahrSetze('verdacht', 0)],
+    },
+
+    # ── Übeltäter – vier Sondergefahren, die "Der Bürgerkrieg dauert an" oben
+    # ins Deck mischt. Alle: CT_DANGER, 'abnutzung' (bezahlt → zerstört (X),
+    # ungenutzt geschoben → Ablage (/) mit Sonder-Pushoff-Effekt, s.
+    # gamestate._arrive_pushed_danger). immer_sichtbar, damit die Bedrohung nie
+    # unbemerkt bleibt. danger_for='buergerkrieg' (kein Kaskadentyp, wie
+    # 'aufstand'/'militaer' – kaskaden_gefahr wird hier nie gesetzt).
+    # Pushoff-Schaden läuft NICHT über display_tags (die sind für Auren/
+    # Dauereigenschaften, oben als Chip), sondern übers Effektsystem (unten als
+    # Effektzeile, wie jede andere Gefahr): Schläger nutzt dafür das
+    # bestehende `ungenutzt_danger_mods` (generisch über _gefahr_effekte
+    # angezeigt + generisch in gamestate._arrive_pushed_danger dispatcht).
+    # Dieb/Schwarzassasin/Blender haben keinen passenden Gefahr-Verb (sie
+    # verändern Ressourcenbestand direkt, keine Gefahrstufe) – dafür je ein
+    # eigenes Flag, das sowohl die Effektzeile (cards.derive_effekte) als auch
+    # den Dispatch (gamestate._arrive_pushed_danger) steuert – dieselbe Bauart
+    # wie buergerkrieg_ende/schwarze_wunden/statisch_verdacht. ───────────────
+
+    'schlaeger': {
+        'type': 'danger',
+        'name': 'Schläger',
+        'danger_for': 'buergerkrieg',
+        'inputs':  [('kultist', 5, False)],
+        'outputs': [],
+        'flags': {'abnutzung'},
+        'folgekarten': [],
+        'ungenutzt_danger_mods': [Gefahr('verletzung', 3)],
+    },
+    'dieb': {
+        'type': 'danger',
+        'name': 'Dieb',
+        'danger_for': 'buergerkrieg',
+        'inputs':  [('kultist', 5, True)],
+        'outputs': [],
+        'flags': {'abnutzung', 'dieb_verlust'},
+        'folgekarten': [],
+    },
+    'schwarzassasin': {
+        'type': 'danger',
+        'name': 'Schwarzassasin',
+        'danger_for': 'buergerkrieg',
+        'inputs':  [('kultist', 3, False)],
+        'outputs': [],
+        'flags': {'abnutzung', 'vergiftet_wunden',
+                   'schwarzassasin_wunde'},
         'display_tags': {
-            'Ausnahmezustand':
-                'Solange sichtbar: Ressourcen im Edukt haben Recycling'
-                'und du bist vor der Polizei weitestgehend geschützt.',
+            'Vergiftet Wunden':
+                'Passiert diese Karte eine Wunde, wird sie zu einer '
+                'schwarzen Wunde konvertiert.',
         },
         'folgekarten': [],
-        'danger_mods': [GefahrHoch('verletzung', 3)],
+    },
+    'blender': {
+        'type': 'danger',
+        'name': 'Blender',
+        'danger_for': 'buergerkrieg',
+        # Live-Wert: X = 11 − Slot-Index (0-basiert), s. gamestate.
+        # _refresh_dynamic_cards; Platzhalter hier nur bis zum ersten Tick.
+        'inputs':  [('kultist', 11, False), ('wissen', 11, 'req')],
+        'outputs': [],
+        'flags': {'abnutzung', 'schattenspender',
+                   'blender_dynamic', 'blender_reset'},
+        'display_tags': {
+            'Schattenspender':
+                'Karten hinter dieser Karte haben ein Wissensthreshold von '
+                '+10.',
+            'Blender':
+                'Kosten (Kultisten + Wissensschwelle) sinken, je näher er '
+                'der Ablage kommt.',
+        },
+        'folgekarten': [],
+    },
+
+    # ── Unheilige Güter – die fünfte Karte im Bürgerkriegs-Pool und die
+    # einzige, die KEIN Übeltäter ist: im Chaos wird nicht nur geraubt, es
+    # lässt sich auch etwas mitnehmen. CT_OPTION statt CT_DANGER, deshalb
+    # ohne danger_for/abnutzung. 'einmalig' ⇒ Ausgänge X X: ob bezahlt oder
+    # ungenutzt vorbeigeschoben, die Karte verlässt das Spiel – die
+    # Gelegenheit kommt kein zweites Mal.
+    # Edge bewusst weit über 1 (3×1,5=4,5 → 3×5=15, edge=3,33): das ist kein
+    # Handelsangebot, sondern der zweite Gewinn des Bürgerkriegs neben der
+    # entmachteten Polizei – nur eben einer, den man mit 1/5 je Ziehung
+    # ANSTELLE einer Bedrohung erwischt.
+    'unheilige_gueter': {
+        'type':    'option',
+        'name':    'Unheilige Güter',
+        'inputs':  [('kultist', 3, False)],
+        'outputs': [('reliquie', 3, False)],
+        'extra':   None,
+        'uses':    1,
+        'flags':   {'einmalig'},
+        'display_tags': {},
+        'folgekarten':  [],
     },
 
     # Staatsstreich-Folgekarte: Plünderung des Präsidentenpalastes
@@ -1939,6 +2525,21 @@ INSERT_CARD_DATA = {
         'folgekarten': [],
     },
 }
+
+# Ziehungspool für "Der Bürgerkrieg dauert an" (gleich gewichtet, mit
+# Zurücklegen – s. gamestate._mische_buergerkrieg_pool_ein). Vier Übeltäter
+# und ein Fund: der Bürgerkrieg bringt nicht nur Gesindel hervor. Deshalb
+# BUERGERKRIEG_POOL und nicht mehr UEBELTAETER_KEYS – nicht jeder Eintrag
+# ist eine Bedrohung.
+# Wie viele Übeltäter der ERSTE ungenutzte Push-off von „Der Bürgerkrieg dauert
+# an" einmischt. Jeder weitere Push-off erhöht die Zahl um 1 (Zähler
+# card.buergerkrieg_n, s. cards.Card.__init__ und
+# gamestate._arrive_normal_landing): wer den Bailout nicht bezahlt, bekommt den
+# Krieg jede Runde schlimmer zurück.
+BUERGERKRIEG_START = 5
+
+BUERGERKRIEG_POOL = ['schlaeger', 'dieb', 'schwarzassasin', 'blender',
+                     'unheilige_gueter']
 
 # ─────────────────────────────────────────────────────────────────────────────
 # GOTTESOPTIONEN (kaskadierende, level-basierte Karten)
@@ -1988,7 +2589,7 @@ GOD_OPTION_BASES = {
         'Du gibst hin, was du einst wusstest',
         'Dein Wissen schwindet, seins wächst',
         "Xa'thuum quillt aus dem Spalt hervor",
-    ], [('wissen', 2)], []),
+    ], [('wissen', 0.75)], []),   # 0.75×4 = 3/Level, wie alle anderen Götter
     'verdacht': ([
         "Antworte der Traumerscheinung",
         'Mache ihn mit unserer Zivilisation bekannt.',
@@ -2008,11 +2609,11 @@ GOD_OPTION_RESOURCES = ['geld', 'vorrat', 'kultist', 'kontakt', 'wissen', 'verda
 # Sonderfall 'reliquie': fügt Rächer der Götter ein (kein direkter Ressourcenverbrauch)
 # Sonderfall 'verdacht': dynamische Kosten = razzia_cost(verdacht, level)
 #   = verdacht × level / 5 (kaufm. gerundet), frei aus Geld+Kontakt zahlbar.
-#   Verdachtgefahren sind immer tödlich.
+#   Verdachtgefahren sind in Samhain auf JEDER Stufe tödlich; in Beltane erst
+#   ab Stufe 5 (wie jede andere Gefahr) – siehe cards.make_danger_card.
 GAME_OVER_TEXTS = {
     'geld': (
-        "Die Gier hat dich von innen ausgehöhlt. Das Gold, das du gehäuft hast, "
-        "hat deinen Geist zersetzt – und am Ende fraß sich die Gier selbst auf."
+        "Die Gier hat dich oberflächlich gemacht. Deinen Drang nach Größerem hast du gegen sinnbefreiten Konsum getauscht. Und selbst diesen konntest du nicht stillen."
     ),
     'vorrat': (
         "Der unstillbare Hunger hat sein Recht gefordert. Was du nicht sättigen konntest, "
@@ -2038,14 +2639,6 @@ GAME_OVER_TEXTS = {
         "Das Netz hat sich geschlossen. Die Häscher des Gesetzes haben alles aufgedeckt, "
         "was du zu verbergen suchtest. Es gab keinen Ausweg – und du hast ihn nicht gefunden."
     ),
-    'schwäche': (
-        "Die Schwäche hat dich verschluckt. Was du für eine vorübergehende Last hieltest, "
-        "fraß sich tiefer und tiefer – bis nichts mehr übrig war, das hätte widerstehen können."
-    ),
-    'verletzung': (
-        "Der Brand hat dich verzehrt. Was als Kratzen begann, ist tief in deinen Leib "
-        "gewachsen – am Ende blieb nur das schwarze Fleisch und ein letztes, langes Schweigen."
-    ),
     'mond': (
         "Der Aufprall der Götter hat alles hinweggefegt. Was du für Macht hieltest, "
         "war nur geliehene Zeit – der Blutmond forderte am Ende seinen Tribut, "
@@ -2060,6 +2653,12 @@ GAME_OVER_TEXTS = {
         "Das Militär hat gesprochen – und sein Urteil lautete: Auslöschen. "
         "Alles, was du aufgebaut hast, wurde mit einer einzigen Direktive zu Staub. "
         "Gegen Panzer und Verordnungen ist kein Kult gewachsen."
+    ),
+    # Wundentod: das Wundendeck ist leer, es lässt sich keine Wunde mehr legen.
+    'wunde': (
+        "Die dreizehnte Wunde war tödlich. Zwölf hat dein Leib getragen, jede "
+        "an ihrem Platz – für die dreizehnte war keiner mehr frei, und so nahm "
+        "sie sich alles übrige."
     ),
     'default': (
         "Dein Schicksal war besiegelt. Die Mächte, die du wachgerufen hast, "
@@ -2091,7 +2690,7 @@ DANGER_BASES = {
         'Das Vergessen frisst sich vor',
         'Der Geist erlischt in dir',
         'Nur noch gähnende Leere',
-    ], [('wissen', 2)]),
+    ], [('wissen', 0.75)]),   # 0.75×4 = 3/Level, wie alle anderen Gefahren
     'kontakt': ([
         'Ein vertrautes Gesicht bleibt fern',
         'Hinter dem Rücken wird geflüstert',
@@ -2124,22 +2723,6 @@ DANGER_BASES = {
         'Die Razzia bricht herein',
         'Alle Türen splittern zugleich',
     ], []),
-    'schwäche':([
-        'Schwäche',
-        'Ermüdung',
-        'Entkräftigung',
-        'Lähmung',
-        'Auflösung',
-        'Auflösung',
-    ], []),
-    'verletzung':([
-        'Eine Verletzung',
-        'Eine offene Wunde',
-        'Eine schwere Blutung',
-        'Das Wundfieber',
-        'Im Delirium',
-        'Der schwarze Brand',
-    ], []),
     # Mond-Gefahr (Ritual des Trabanten): Kosten level-spezifisch in make_danger_card
     'mond': ([
         'Der Blutmond kommt näher - und meine Macht wächst',
@@ -2163,6 +2746,69 @@ DANGER_BASES = {
 # Flag 'schwindend': sinkt um 1 Level wenn abgewendet (genutzt).
 # Nur über die Operation „Asyl-Netzwerk" nutzbar.
 STATISCHE_GEFAHREN = {'flüchtling', 'gelehrter', 'adliger', 'querulant'}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# UNERBITTLICHER RÄCHER DER GÖTTER – Startgefahr des Gefallenen Engels
+#
+# Keine Gefahr im üblichen Sinn: unbezahlbar (passiv) und selbst NICHT tödlich –
+# sonst pochte er die ganze Partie über rot, obwohl er ein Dutzend Runden lang
+# nur wandert. Erreicht er ungenutzt die Ablage, zeichnet er stattdessen:
+# UNERBITTLICH_WUNDEN Schwarze Wunden, drei Slots, die nie wieder frei werden.
+# Getötet hat er damit niemanden – aber das Wundendeck ist endlich.
+#
+# Er liegt auf einem FIXPLATZ – Slot 1 ist der erste Slot nach dem Nachzieh-
+# stapel – und rückt zu jedem Rundenstart einen Slot Richtung Ablage vor;
+# schneller, wenn der Spieler Reliquien ausgibt oder Rächer der Götter benutzt.
+# Kommt er nicht weiter, verliert er seinen Fixplatz und trägt nur noch
+# „Alles ist verloren": ab da sperrt er das Mischen per Enter und wird vom
+# Förderband unweigerlich in die Ablage geschoben.
+#
+# Gebaut wird die Karte in cards.make_raecher_eternal_card; hier stehen nur ihre
+# Texte, damit es (wie bei allen Karten) genau EINE Textquelle gibt.
+# ─────────────────────────────────────────────────────────────────────────────
+# Label-Liste 1..12 = config.SLOT_COUNT. Der Fixplatz wandert, deshalb braucht
+# jeder Slot seinen eigenen (übersetzbaren) Chiptext; der Tooltip ist für alle
+# derselbe. Der Übersetzungsprüfer liest diese Liste direkt.
+FIXPLATZ_SLOT_LABELS = [f'Fixplatz: Slot {i}' for i in range(1, 13)]
+FIXPLATZ_SLOT_TIP = (
+    'Liegt fest auf diesem Slot – hereinkommende Karten überspringen ihn, '
+    'und keine andere Karte kann ihn von hier verdrängen.'
+)
+TAG_KOMMT_NAEHER   = 'Kommt näher'
+TIP_KOMMT_NAEHER   = 'Kommt zu Rundenstart einen Schritt näher.'
+TAG_SCHERGEN       = 'Meine Schergen werden ihn aufspüren'
+TIP_SCHERGEN       = ('Benutzt du Rächer der Götter oder gibst du Reliquien '
+                      'aus, komme ich näher.')
+# Endzustand: bewusst OHNE Tooltip – es gibt nichts mehr zu erklären.
+TAG_ALLES_VERLOREN = 'Alles ist verloren'
+# So viele Schwarze Wunden schlägt er, wenn er ungenutzt die Ablage erreicht.
+UNERBITTLICH_WUNDEN = 2
+
+# ─────────────────────────────────────────────────────────────────────────────
+# WUNDEN-POOL – Begleitkarten der Verletzungs-Kaskade
+# 12 identische passive Karten, die sich NUR durch ihren Fixplatz (Slot 1–12)
+# unterscheiden. Der Pool liegt außerhalb des Spiels (gedanklich links neben
+# dem Bildschirm, s. WUNDEN_DECK_X/Y in config) und wird nicht gemischt: jede
+# Verletzungsstufe zieht eine Wunde heraus, jedes Abwenden der Verletzung legt
+# alle zurück. Mehr als 12 Wunden kann es deshalb nie geben.
+# ─────────────────────────────────────────────────────────────────────────────
+# Die beiden Gefahren, die pro Stufe eine Begleitkarte ins Spiel bringen
+# (Schwaecheanfall bzw. Meine Wunde). Nur fuer sie ist GefahrSetze gesperrt.
+KASKADEN_BEGLEIT_GEFAHREN = frozenset({'schwäche', 'verletzung'})
+
+WUNDE_COUNT = 12
+
+# ── Schwarze Wunde ───────────────────────────────────────────────────────────
+# Dieselbe Karte aus demselben Pool, nur mutiert: umbenannt, ohne die 5 Züge
+# zum Auskurieren und dafür passiv. Eine Wunde also, die nie wieder heilt –
+# ihr Platz im Wundenpool ist für den Rest der Partie verbraucht. Damit ist sie
+# die eigentliche Uhr: WUNDE_COUNT Wunden passen ins Spiel, die dreizehnte
+# findet keine Karte mehr im Deck und tötet (s. GAME_OVER_TEXTS['wunde']).
+SCHWARZE_WUNDE_NAME = 'Schwarze Wunde'
+SCHWARZE_WUNDE_TIP = (
+    'Blockiert ihren Slot für immer – sie lässt sich nicht auskurieren und '
+    'kehrt nie ins Wundendeck zurück. Ist das Wundendeck leer, endet das Spiel.'
+)
 # Singular/Plural-Paare für die dynamischen Kartennamen (make_danger_card).
 # Level 1 → Singular, Level 2–10 → "N× Plural".
 ASYL_DANGER_NAMES = {
@@ -2179,10 +2825,35 @@ ASYL_DANGER_INF = {
     'adliger':    'reliquie',
     'querulant':  'kontakt',
 }
-ALL_DANGER_RESOURCES = ['geld', 'vorrat', 'wissen', 'kontakt', 'kultist', 'reliquie', 'verdacht', 'schwäche', 'verletzung',
+# schwäche/verletzung stehen hier NICHT mehr: sie sind seit dem Kaskaden-Ausbau
+# keine Gefahren mehr, sondern Hinderniskarten (Schwächeanfall / Meine Wunde).
+ALL_DANGER_RESOURCES = ['geld', 'vorrat', 'wissen', 'kontakt', 'kultist', 'reliquie', 'verdacht',
                         'flüchtling', 'gelehrter', 'adliger', 'querulant', 'mond']
 # Die 7 klassischen Ressourcengefahren (für 'max_res'-Ziel bei Großes Sühneopfer)
 RESSOURCENGEFAHREN = frozenset(['geld', 'vorrat', 'wissen', 'kontakt', 'kultist', 'reliquie', 'verdacht'])
+
+# ─────────────────────────────────────────────────────────────────────────────
+# GEFAHR_FX_NAMEN – wie eine Gefahr in einer EFFEKTZEILE heißt.
+#
+# Nicht dasselbe wie RES_NAMES: dort steht die Ressource („Verdacht"), hier die
+# Gefahr, die aus ihr erwächst („Razzia-Gefahr"). Eine Zeile „Verringert
+# Verdacht" wäre schlicht falsch – die Ressource Verdacht sinkt dabei nicht,
+# nur die Razzia rückt ferner. Alles, was hier NICHT steht, benutzt weiter
+# seinen Ressourcennamen.
+#
+#   verdacht  – die Verdachtsgefahr ist im ganzen Spiel die Razzia.
+#   vorrat    – nur EINE Karte ändert die Vorratsgefahr per Delta („Festmahl
+#               für den Kommissar"), und dort ist sie wörtlich die Fresssucht
+#               des Kommissars. Kommt je eine zweite dazu, gehört der Name
+#               hier heraus und an die Karte.
+#   max/max_res – kein Ressourcenname, sondern ein Ziel: die höchste Gefahr.
+# ─────────────────────────────────────────────────────────────────────────────
+GEFAHR_FX_NAMEN = {
+    'verdacht': 'Razzia-Gefahr',
+    'vorrat':   'deine Fresssucht',
+    'max':      'höchste Gefahr',
+    'max_res':  'höchste Gefahr',
+}
 
 # ─────────────────────────────────────────────────────────────────────────────
 # SPEZIALOPTIONEN  – kommen NUR über Charakterstart ins Spiel, niemals durch
@@ -2193,20 +2864,34 @@ SPECIAL_CARD_DATA = {
     'verdeckter_einsatz': {
         'type': 'option',
         'name': 'Agent in Deckung',
-        'inputs':  [('verdacht', 6, False)],
+        # Nur noch 1 Verdacht – dafür kostet das Abtauchen einen ganzen Zug
+        # (zuege_1). Unterm Strich deutlich stärker: der Zug ist die eigentliche
+        # Währung, und die Karte bleibt im Umlauf.
+        # uses = UNBEGRENZT: das Abtauchen nutzt sich nicht ab. Solange die Karte
+        # im Slot liegt, lässt sie sich Zug um Zug wieder nutzen – bezahlt wird
+        # jedes Mal mit dem ganzen Zug. Das Förderband holt sie trotzdem ein.
+        'inputs':  [('verdacht', 1, False)],
         'outputs': [],
         'extra':   None,
-        'uses':    1,
-        'flags':   {'bleibt_im_umlauf'},  # ungenutzt → Ablage, nie Aufschub-Stapel
+        'uses':    UNBEGRENZT,
+        'flags':   {'bleibt_im_umlauf', 'zuege_1'},  # ungenutzt → Ablage, nie Aufschub-Stapel
         'folgekarten': [],
     },
 
     # ── Substanzorakel-Startkarten ──────────────────────────────────────────────
 
-    # "Dämmerung": passive Gefahr, die beim Erreichen der Ablage (ungenutzt)
-    # die Wissen-Schwellen dauerhaft auf [0,0,2,4,...,20] setzt, sich selbst
-    # zerstört und zusätzlich alle künftig erscheinenden Erleuchtungs-Karten
-    # sofort auflöst. Startet oben im Deck (liegt_oben).
+    # "Dämmerung": passive Gefahr und einzige Startkarte des Substanzorakels.
+    # Sie ist nie nutzbar – der Push-off ist ihr einziger Auslöser, und dort
+    # tut sie beides auf einmal: die Nacht bricht herein (slot_schwellen) UND
+    # sie wird zu „Mein Pulver". Das Pulver kommt also NICHT im Startdeck, es
+    # entsteht erst aus der Dämmerung – ab Umlauf 2. Beide Wirkungen laufen
+    # über das normale Effektsystem und stehen damit auch auf der Karte.
+    #
+    # Die Leiter ist die alte, halbiert: Wissen halbiert sich seit dem
+    # Mittellinien-Umbau an jedem Schließer, also halbieren sich alle
+    # Wissenszahlen mit. Verhältnisse bleiben dadurch exakt erhalten –
+    # Startwissen 4 deckt genau die untere Reihe (Slots 6–11), das Pulver
+    # (Boden 10) deckt alle zwölf.
     'daemmerung': {
         'type':       'danger',
         'name':       'Dämmerung',
@@ -2216,21 +2901,33 @@ SPECIAL_CARD_DATA = {
                        'vertreibt_erleuchtung', 'liegt_oben'},
         'danger_for': None,
         'folgekarten': [],
+        'slot_schwellen':       [10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 0],
+        'ungenutzt_folgekarten': [WirdZu('mein_pulver')],
     },
 
-    # "Mein Pulver": Option im Umlauf. Setzt Wissen auf max(aktuell, 20).
-    # Startet unten im Deck (liegt_unten, kurz vor Schließer). Upgraded außerdem die Schwäche-Gefahr.
+    # "Mein Pulver": Option im Umlauf, entsteht aus der Dämmerung. Hebt das
+    # Wissen auf mindestens 10 – gegen den 50-%-Verschleiß am Schließer ist das
+    # keine Ratsche mehr, sondern eine Dosis, die jeden Umlauf neu fällig wird.
+    # liegt_oben: die Morgendosis. Nach dem Schließer steht das Orakel bei 5 und
+    # sieht die halbe Auslage; das Pulver kommt früh und macht sie wieder ganz.
+    # Genau dieses Fenster ist der Entzug.
+    # Schwäche +3: eine einzelne Schwäche ist zu leicht wieder herauszunehmen –
+    # erst zu dritt ist die Dosis ein echter Preis, jeden Umlauf.
+    # schwarze_wunden 1: die Dosis trifft den Kern, nicht nur die Kraft – eine
+    # unheilbare Wunde bei JEDER Nutzung, jeden Umlauf. Feuert automatisch bei
+    # aktiver Nutzung (gamestate._apply_slot_card), wie bei „Den Spiegel weihen".
     'mein_pulver': {
         'type':    'option',
         'name':    'Mein Pulver',
         'inputs':  [],
         'outputs': [],
-        'extra':   'wissen_floor_20',
+        'extra':   'wissen_floor_10',
         'uses':    1,
-        'flags':   {'bleibt_im_umlauf', 'liegt_unten'},
+        'flags':   {'bleibt_im_umlauf', 'liegt_oben'},
         'display_tags': {},
         'folgekarten':  [],
-        'danger_mods':  [Gefahr('schwäche', 1)],
+        'danger_mods':  [Gefahr('schwäche', 3)],
+        'schwarze_wunden': 1,
     },
 }
 
@@ -2251,15 +2948,18 @@ SPECIAL_CARD_DATA = {
 #                          Wenn nicht gesetzt: Fallback auf main_res (wie bisher).
 # start_cards      : list  ('resource', res, infinite)        oder
 #                          ('special', key)                    oder
+#                          ('insert', key)                     oder
 #                          ('raecher_eternal')                 oder
-#                          ('raecher_eternal', 'ablage')  → startet auf Ablagestapel
+#                          ('raecher_eternal', 'ablage')    → startet auf Ablagestapel
+#                          ('raecher_eternal', 'fixplatz')  → startet auf seinem
+#                              Fixplatz (Slot 1) und wandert von dort los
 CHARACTERS = [
     {
         'id':      'aspirant',
         'name':    'Aspirant',
         'main_res': None,
         'desc':    'Die Stadt scheint mich nicht zu brauchen. Aber wenn sich die Türen nicht von selbst öffnen, dann muss ich wohl eine eintreten.',
-        'start_res':     {'geld': 5, 'vorrat': 5, 'kultist': 5, 'wissen': 5},
+        'start_res':     {'geld': 7, 'vorrat': 7, 'kultist': 7, 'wissen': 2},
         'start_dangers': [],
         'start_cards':   [],
         'unlock_req':    0,
@@ -2310,9 +3010,12 @@ CHARACTERS = [
         'name':    'Substanzorakel',
         'main_res': 'wissen',
         'desc':    'Seit dem Unfall lässt mich nur das Pulver wieder klar sehen. Es matert mich, aber diesen Preis zahle ich gern.',
-        'start_res':     {'wissen': 8},
+        # Wissen 4 = nach dem Hereinbrechen der Nacht bleibt genau die untere
+        # Reihe hell. Das Pulver liegt bewusst NICHT im Startdeck: es entsteht
+        # erst, wenn die Dämmerung herausgeschoben wird.
+        'start_res':     {'wissen': 4},
         'start_dangers': [],
-        'start_cards':   [('special', 'daemmerung'), ('special', 'mein_pulver')],
+        'start_cards':   [('special', 'daemmerung')],
         'unlock_req':    25,
     },
     {
@@ -2331,10 +3034,15 @@ CHARACTERS = [
         'name':    'Gefallener Engel',
         'main_res': 'reliquie',
         'desc':    'Ich habe einen Schatz aus dem Paradies gestohlen. Ein Wächter ist mir nach, und er lässt nicht mehr ab.',
-        'start_res':        {'reliquie': 5},
+        # 30 Reliquien = Punktevorrat UND Fluch zugleich: eingepackt sind sie
+        # Punkte, ausgegeben rufen sie den Unerbittlichen einen Schritt näher.
+        # Die Abreise läuft ab Zug 1 (siehe gamestate._apply_character), der
+        # Unerbittliche startet auf seinem Fixplatz Slot 1.
+        'start_res':        {'reliquie': 30},
         'start_dangers':    [],
         'start_deck_prios': ['reliquie', 'kultist'],
-        'start_cards':      [('raecher_eternal', 'ablage')],
+        'start_cards':      [('insert', 'euch_geb_ich_nimmer_her'),
+                             ('raecher_eternal', 'fixplatz')],
         'unlock_req':       40,
     },
     # ── DEBUG-Charakter (nur via DEBUG_CHARAKTER='debug' in config.py erreichbar) ─

@@ -123,8 +123,8 @@ def _all_cards():
             cards.append((f"special:{key}", make_special_card(key)))
         except Exception as e:
             _record(f"make_special_card({key})", e)
+    cards.append(("raecher", make_raecher_card()))
     for lv in range(1, 6):
-        cards.append((f"raecher:{lv}", make_raecher_card(lv)))
         cards.append((f"raecher_eternal:{lv}", make_raecher_eternal_card(lv)))
     cards.append(("schließer", make_schließer_card()))
     return cards
@@ -156,6 +156,11 @@ def test_render():
 # ─────────────────────────────────────────────────────────────────────────────
 # 2) SIMULATION: GameState pro Charakter "durchspielen"
 # ─────────────────────────────────────────────────────────────────────────────
+# Obergrenze für Nachzieh- + Ablagestapel während der Simulation. Darüber
+# bricht der Lauf des Charakters kontrolliert ab (s. test_simulation).
+_DECK_LIMIT = int(os.environ.get('SMOKE_DECK_LIMIT', '250'))
+
+
 def _settle(gs, max_frames=400):
     """Tickt bis nichts mehr animiert/mischt (oder Frame-Limit)."""
     for _ in range(max_frames):
@@ -174,9 +179,15 @@ def _clear_overlays(gs):
     if gs.pending_folge_choice is not None:
         gs.confirm_folge_choice(0); return True
     if gs.pending_dual is not None:
+        # confirm_dual() SCHWEIGT, wenn die Aufteilung unvollständig ist und
+        # keine Seite 'nichts' heißt (gamestate.confirm_dual: schlichtes return).
+        # Der Affe teilt aber nie auf – ohne den Escape-Nachschlag bliebe das
+        # Overlay für immer offen und der Test hinge, bis der Watchdog zuschlägt.
         try:
             gs.confirm_dual()
         except Exception:
+            gs.dual_escape()
+        if gs.pending_dual is not None:
             gs.dual_escape()
         return True
     if gs.pending_card_target is not None:
@@ -188,6 +199,16 @@ def _clear_overlays(gs):
         return True
     if getattr(gs, 'pending_erleuchtung_discard', None) is not None:
         gs.pending_erleuchtung_discard = None; return True
+    if getattr(gs, 'ferne_wahl', None) is not None:
+        # Rundenende-Wahl der Fernen Zukunft: erste freie Karte nehmen, danach
+        # den Preis bezahlen. Ohne das hinge jeder Reshuffle für immer.
+        while gs.ferne_wahl is not None:
+            frei = [i for i, c in enumerate(gs.ferne_wahl['cards']) if c is not None]
+            if not frei:
+                gs.commit_ferne_wahl(None)
+                break
+            gs.commit_ferne_wahl(frei[0])
+        return True
     return False
 
 
@@ -222,14 +243,31 @@ def test_simulation():
                 for k in gs.resources:
                     if k != 'verdacht' and gs.resources[k] < 20:
                         gs.resources[k] = 50
-                # eine sichtbare, anklickbare Option/Gefahr wählen + committen
+                # Notbremse: Der Affe wendet nie ALLE Gefahren ab, und auf
+                # Maximalstufe VERDOPPELT sich die Kartenzahl bei jedem Mischen.
+                # Ohne Deckel wächst das Deck exponentiell (58 → 130 000 Karten
+                # in gut zehn Runden), und weil tick() pro Frame über sämtliche
+                # Stapel läuft (_refresh_dynamic_cards), kriecht der Test dann
+                # nur noch. Das ist kein Fehler, den dieser Test finden soll –
+                # ein echter Spieler wäre längst tot. Also abbrechen und sagen,
+                # warum: der Lauf hat bis hierhin ohnehin alles abgedeckt.
+                deckgroesse = len(gs.draw_pile) + len(gs.discard_pile)
+                if deckgroesse > _DECK_LIMIT:
+                    print(f"  [i]  {label}: bei Zug {gs.turn_no} abgebrochen – "
+                          f"Deck auf {deckgroesse} Karten angewachsen "
+                          f"(Gefahren-Verdopplung, siehe _DECK_LIMIT).")
+                    break
+                # eine sichtbare, anklickbare Option/Gefahr wählen + committen.
+                # GEFAHREN ZUERST: das ist nicht nur realistischer (ein Spieler
+                # wendet ab, was ihn umbringt), es hält auch die Gefahrenstufen
+                # unten und damit das Deck klein – der Test bleibt schnell.
                 picked = False
-                for i, sp in enumerate(gs.slots):
-                    if sp is None or sp.face_down:
-                        continue
-                    c = sp.card
-                    if getattr(c, 'passiv', False):
-                        continue
+                kandidaten = [i for i, sp in enumerate(gs.slots)
+                              if sp is not None and not sp.face_down
+                              and not getattr(sp.card, 'passiv', False)]
+                kandidaten.sort(key=lambda i: gs.slots[i].card.card_type != CT_DANGER)
+                for i in kandidaten:
+                    c = gs.slots[i].card
                     try:
                         gs.click_slot(i)
                     except Exception as e:

@@ -21,8 +21,9 @@ except Exception:
 
 import settings
 import difficulty
-from config import (WIDTH, HEIGHT, FPS, CT_DANGER, CT_CHOICE, DEBUG_CHARAKTER, BG_COLOR, RESOLUTIONS,
-                    DEBUG_HIGHSCORE_EDITOR)
+from lang import T
+from config import (WIDTH, HEIGHT, FPS, CT_CHOICE, DEBUG_CHARAKTER, BG_COLOR, RESOLUTIONS,
+                    DEBUG_HIGHSCORE_EDITOR, DBLCLICK_MS)
 from carddata import CHARACTERS
 from gamestate import GameState
 from renderer import Renderer
@@ -105,6 +106,11 @@ class DisplayManager:
         settings.set('fullscreen', not settings.get('fullscreen'))
         self._rebuild()
 
+    def reload_settings(self):
+        """Baut das Fenster aus den aktuellen settings.json-Werten neu auf –
+        nötig, wenn die Einstellungen von außen geändert wurden (Reset)."""
+        self._rebuild()
+
     def is_fullscreen(self):
         """Prüft den tatsächlichen Display-Zustand (nicht nur die gespeicherte Einstellung)."""
         if self.screen is not None:
@@ -120,14 +126,45 @@ SAVES_DIR        = os.path.join(_DIR, 'saves')
 
 # Highscores/Niederlagen werden je Kampagne getrennt abgelegt. Samhain (das
 # Original) behält die bestehenden Dateinamen, damit alte Bestwerte erhalten
-# bleiben; Beltane bekommt eigene Dateien.
-def _highscores_file():
-    suffix = '' if difficulty.get() == difficulty.HARD else '_beltane'
-    return os.path.join(_DIR, f'highscores{suffix}.txt')
+# bleiben; Beltane bekommt eigene Dateien. `mode=None` meint die gerade
+# eingestellte Kampagne.
+def _campaign_suffix(mode=None):
+    return '' if (mode or difficulty.get()) == difficulty.HARD else '_beltane'
 
-def _defeats_file():
-    suffix = '' if difficulty.get() == difficulty.HARD else '_beltane'
-    return os.path.join(_DIR, f'defeats{suffix}.txt')
+def _highscores_file(mode=None):
+    return os.path.join(_DIR, f'highscores{_campaign_suffix(mode)}.txt')
+
+def _defeats_file(mode=None):
+    return os.path.join(_DIR, f'defeats{_campaign_suffix(mode)}.txt')
+
+
+# ── Fortschritt löschen ───────────────────────────────────────────────────────
+
+def _unlink(path):
+    try:
+        if os.path.exists(path):
+            os.remove(path)
+    except OSError:
+        pass
+
+
+def clear_campaign_progress(mode):
+    """Löscht Bestenliste und Niederlagen genau EINER Kampagne."""
+    _unlink(_highscores_file(mode))
+    _unlink(_defeats_file(mode))
+
+
+def clear_everything():
+    """Auslieferungszustand: beide Kampagnen, alle Spielstände, die Merkliste
+    einmaliger Popups (Kampagnenwahl, Tutorial-Erstaufruf, Freischalt-Hinweise)
+    und sämtliche Einstellungen."""
+    for mode in (difficulty.EASY, difficulty.HARD):
+        clear_campaign_progress(mode)
+    _unlink(SEEN_POPUPS_FILE)
+    if os.path.isdir(SAVES_DIR):
+        for fname in os.listdir(SAVES_DIR):
+            _unlink(os.path.join(SAVES_DIR, fname))
+    settings.reset()
 
 
 # ── Highscore-I/O ─────────────────────────────────────────────────────────────
@@ -303,6 +340,26 @@ def load_game_from_file(pkl_path):
     gs._shuffle_bucket        = []
     gs.pending_storage_select = None
     gs._storage_last_action   = None
+    # Ältere Spielstände kennen das Feld nicht; gespeichert wird ohnehin nie
+    # während einer laufenden Todesanimation (save_blocked bei game_over).
+    gs.death_anim             = None
+    # Doppelklick-Karenz einer Zug-Karte: ein halb ausgeführter Klick wird beim
+    # Laden nicht fortgesetzt. Die Zuweisung deckt zugleich ältere Spielstände
+    # ab, die die Felder noch gar nicht kennen (tick() liest sie jeden Frame).
+    gs._auto_commit_pending   = None
+    gs._auto_commit_timer     = 0.0
+    if not hasattr(gs, 'AUTO_COMMIT_DELAY'):
+        gs.AUTO_COMMIT_DELAY = DBLCLICK_MS / 1000.0 + 0.05
+    # Getaktete Kartenauflösung, Wundenschlange und Stapel-Nachschlagen: leer
+    # laden. Gespeichert wird nie mittendrin (save_blocked bei laufender
+    # Animation); die Zuweisung deckt zugleich ältere Spielstände ab, die die
+    # Felder noch gar nicht kennen (tick() liest sie jeden Frame).
+    gs._resolve_queue         = []
+    gs._resolve_timer         = 0.0
+    gs._resolve_finish        = None
+    gs._wunden_queue          = []
+    gs._wunden_timer          = 0.0
+    gs.pile_browse            = None
     # storage_slots bleibt erhalten (Karten behalten Position)
     if not hasattr(gs, 'storage_slots'):
         gs.storage_slots = [None, None]
@@ -404,10 +461,8 @@ def run_campaign_select(dm, clock, renderer):
                         return mode
 
 
-_CHAPTER_STEPS = [0, 14, 32, 36, 40]
-
 def run_tutorial_chapter_select(dm, clock, renderer):
-    """Kapitel-Auswahl. Gibt den start_step zurück oder None bei ESC."""
+    """Kapitel-Auswahl. Gibt die Start-Schritt-ID zurück oder None bei ESC."""
     hover_idx = None
     while True:
         dt = clock.tick(FPS) / 1000.0
@@ -434,11 +489,12 @@ def run_tutorial_chapter_select(dm, clock, renderer):
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 for rect, idx in btn_rects:
                     if rect.collidepoint(mx, my):
-                        return _CHAPTER_STEPS[idx]
+                        from tutorial import CHAPTER_IDS
+                        return CHAPTER_IDS[idx]
 
 
 def run_tutorial_einfuehrung(dm, clock, renderer, start_step=0):
-    """Spielschleife für Tutorial Teil 1 + Teil 2."""
+    """Spielschleife für das gesamte Tutorial (alle Kapitel)."""
     from tutorial import TutorialController
 
     aspirant = next(c for c in CHARACTERS if c['id'] == 'aspirant')
@@ -448,11 +504,11 @@ def run_tutorial_einfuehrung(dm, clock, renderer, start_step=0):
              'tutorial_big': renderer.font_tutorial_big}
 
     done_timer = 0.0
+    show_help  = False
     _dblclick_slot         = None
     _dblclick_slot_time    = 0
     _dblclick_storage      = None
     _dblclick_storage_time = 0
-    DBLCLICK_MS            = 300
 
     while True:
         dt = clock.tick(FPS) / 1000.0
@@ -469,7 +525,10 @@ def run_tutorial_einfuehrung(dm, clock, renderer, start_step=0):
 
         modal_rects = renderer.draw(gs)
         tut.draw(dm.vsurf, fonts)
-        _, leave_rect = renderer.draw_ingame_system_buttons(0.0, True, mx, my, hide_save=True)
+        _, leave_rect, help_rect = renderer.draw_ingame_system_buttons(
+            0.0, True, mx, my, hide_save=True)
+        if show_help:
+            renderer.draw_help_overlay(gs)
         dm.flip()
 
         animating = gs.is_animating()
@@ -481,6 +540,18 @@ def run_tutorial_einfuehrung(dm, clock, renderer, start_step=0):
             if event.type == pygame.KEYDOWN and event.key == pygame.K_F11:
                 dm.toggle_fullscreen()
                 renderer.set_display_info(*dm.get_display_info())
+                continue
+
+            # Spielzug-Übersicht (modal – noch vor dem Tutorial-Controller,
+            # sonst schaltete die Leertaste zum Schließen den Schritt weiter)
+            if show_help:
+                if event.type == pygame.KEYDOWN:
+                    if event.key in (pygame.K_SPACE, pygame.K_RETURN,
+                                     pygame.K_ESCAPE):
+                        show_help = False
+                elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                    if help_rect.collidepoint(mx, my):
+                        show_help = False
                 continue
 
             # Abreise-Flavor-Popup (modal – vor Tutorial-Controller verarbeiten)
@@ -526,6 +597,27 @@ def run_tutorial_einfuehrung(dm, clock, renderer, start_step=0):
                 now_ms = pygame.time.get_ticks()
                 if leave_rect.collidepoint(mx, my):
                     return
+                if help_rect.collidepoint(mx, my):
+                    show_help = True
+                    continue
+
+                # Aktionsknöpfe: nur die Taste senden. Die Tutorial-Sperren
+                # (allows_action) greifen dann am KEYDOWN wie bei der echten
+                # Taste – der Knopf umgeht also keinen einzigen Schritt.
+                _space_r, _enter_r = renderer.action_button_rects()
+                if _space_r.collidepoint(mx, my):
+                    pygame.event.post(pygame.event.Event(
+                        pygame.KEYDOWN, key=pygame.K_SPACE, mod=0, unicode=' '))
+                    continue
+                if _enter_r.collidepoint(mx, my):
+                    pygame.event.post(pygame.event.Event(
+                        pygame.KEYDOWN, key=pygame.K_RETURN, mod=0, unicode='\r'))
+                    continue
+
+                # Projektionen sind reine Vorausschau (Kapitel Kartenkunde):
+                # ein Klick darauf darf nicht die Karte darunter treffen.
+                if renderer.click_hits_projection(mx, my):
+                    continue
 
                 # Dual-Overlay
                 if gs.pending_dual is not None:
@@ -550,11 +642,22 @@ def run_tutorial_einfuehrung(dm, clock, renderer, start_step=0):
                                 break
                     continue
 
-                # Weitere-Viewing-Overlay
+                # Rundenende-Wahl aus der Fernen Zukunft
+                if gs.ferne_wahl is not None:
+                    for rect, idx in (modal_rects or []):
+                        if rect and rect.collidepoint(mx, my):
+                            gs.commit_ferne_wahl(idx)
+                            break
+                    continue
+
+                # Kultisten-Blick in die Ferne Zukunft
                 if gs.weitere_viewing is not None:
                     for rect, idx in (modal_rects or []):
                         if rect and rect.collidepoint(mx, my):
-                            gs.commit_weitere_viewing(idx)
+                            if isinstance(idx, int):
+                                gs.click_weitere_viewing_ziehen(idx)
+                            else:
+                                gs.commit_weitere_viewing(idx)
                             break
                     continue
 
@@ -563,6 +666,19 @@ def run_tutorial_einfuehrung(dm, clock, renderer, start_step=0):
                     for rect, idx in (modal_rects or []):
                         if rect and rect.collidepoint(mx, my):
                             gs.commit_archiv_viewing(idx)
+                            break
+                    continue
+
+                # Nachschlage-Overlay (Ablage/Archiv durchblättern)
+                if gs.pile_browse is not None:
+                    for rect, key in (modal_rects or []):
+                        if rect and rect.collidepoint(mx, my):
+                            if key == 'prev':
+                                gs.pile_browse_step(-1)
+                            elif key == 'next':
+                                gs.pile_browse_step(1)
+                            else:
+                                gs.close_pile_browse()
                             break
                     continue
 
@@ -582,6 +698,19 @@ def run_tutorial_einfuehrung(dm, clock, renderer, start_step=0):
                                 break
                     if not handled:
                         gs.pending_storage_select = None
+                    continue
+
+                # Aufklapp-Dreiecke auf Ablage und Archiv (nur Nachschlagen) –
+                # vor dem Archiv-Klick, das Dreieck liegt auf der Deckkarte.
+                if (renderer.disc_browse_rect
+                        and renderer.disc_browse_rect.collidepoint(mx, my)
+                        and tut.allows_action('click')):
+                    gs.open_pile_browse('discard')
+                    continue
+                if (renderer.archiv_browse_rect
+                        and renderer.archiv_browse_rect.collidepoint(mx, my)
+                        and tut.allows_action('click')):
+                    gs.open_pile_browse('archiv')
                     continue
 
                 # Klicks auf die Sonder-Stapel
@@ -644,6 +773,20 @@ def run_tutorial_einfuehrung(dm, clock, renderer, start_step=0):
                 if switch_clicked:
                     continue
 
+                # Tauschgriff (Kontakt): senkrechtes Kartenpaar tauschen.
+                # Wie im Hauptspiel VOR den Slots – die Griffe liegen in der
+                # Lücke zwischen den Reihen, die Reihenfolge macht die Absicht
+                # eindeutig.
+                swap_clicked = False
+                if tut.allows_action('click'):
+                    for srect, sidx in getattr(renderer, 'swap_arrow_rects', []):
+                        if srect.collidepoint(mx, my):
+                            gs.swap_slots(sidx)
+                            swap_clicked = True
+                            break
+                if swap_clicked:
+                    continue
+
                 # Slot-Klicks (Doppelklick = auf Speicher)
                 if not animating and tut.allows_action('click'):
                     for rect, idx in renderer.slot_rects:
@@ -677,6 +820,11 @@ def run_tutorial_einfuehrung(dm, clock, renderer, start_step=0):
                     continue
                 if gs.pending_folge_choice is not None:
                     continue
+                if gs.ferne_wahl is not None:
+                    if event.key in (pygame.K_SPACE, pygame.K_RETURN,
+                                     pygame.K_ESCAPE):
+                        gs.commit_ferne_wahl(None)
+                    continue
                 if gs.weitere_viewing is not None:
                     if event.key in (pygame.K_SPACE, pygame.K_RETURN):
                         gs.commit_weitere_viewing(None)
@@ -688,6 +836,15 @@ def run_tutorial_einfuehrung(dm, clock, renderer, start_step=0):
                         gs.commit_archiv_viewing(None)
                     elif event.key == pygame.K_ESCAPE:
                         gs.commit_archiv_viewing('cancel')
+                    continue
+                if gs.pile_browse is not None:
+                    if event.key in (pygame.K_SPACE, pygame.K_RETURN,
+                                     pygame.K_ESCAPE):
+                        gs.close_pile_browse()
+                    elif event.key in (pygame.K_RIGHT, pygame.K_DOWN):
+                        gs.pile_browse_step(1)
+                    elif event.key in (pygame.K_LEFT, pygame.K_UP):
+                        gs.pile_browse_step(-1)
                     continue
                 if gs.pending_storage_select is not None:
                     if event.key == pygame.K_ESCAPE:
@@ -758,8 +915,7 @@ def run_highscores_screen(dm, clock, renderer, highscores, defeats):
                     for rect, key in confirm_rects:
                         if rect.collidepoint(mx, my):
                             if key == 'confirm_yes':
-                                open(HIGHSCORES_FILE, 'w').close()
-                                open(DEFEATS_FILE, 'w').close()
+                                clear_campaign_progress(difficulty.get())
                                 highscores[:] = []
                                 defeats[:] = []
                                 scroll_offset  = 0
@@ -931,7 +1087,12 @@ def _run_debug_hs_editor(dm, clock, renderer, highscores):
 
 
 def run_options(dm, clock, renderer):
+    """Optionen-Menü. Gibt 'reset' zurück, wenn „Alles löschen" ausgeführt
+    wurde (dann soll der Aufrufer in den Startbildschirm zurückfallen),
+    sonst None."""
     hover_key = None
+    confirm   = None   # None | 'beltane' | 'samhain' | 'all'
+    dragging_delay = False   # Regler „Takt der Kartenauflösung" wird gezogen
     while True:
         dt         = clock.tick(FPS) / 1000.0
         renderer.cs_background_tick(dt)
@@ -939,28 +1100,65 @@ def run_options(dm, clock, renderer):
         res_idx    = settings.get('resolution_idx')
         fullscreen = dm.is_fullscreen()
         btn_rects  = renderer.draw_options(hover_key, res_idx, fullscreen)
+        confirm_rects = []
+        if confirm is not None:
+            if confirm == 'all':
+                desc = T('options_clear_confirm_all')
+            else:
+                name = T('diff_beltane_name' if confirm == difficulty.EASY
+                         else 'diff_samhain_name')
+                desc = T('options_clear_confirm_campaign', name=name)
+            confirm_rects = renderer.draw_hs_clear_confirm(
+                hover_key, title=T('options_clear_confirm_title'), desc=desc)
         dm.flip()
 
+        # Bei offenem Dialog zählen nur dessen Knöpfe – der Rest ist gesperrt.
+        active_rects = confirm_rects if confirm is not None else btn_rects
         hover_key = None
-        for rect, key in btn_rects:
+        for rect, key in active_rects:
             if rect.collidepoint(mx, my):
                 hover_key = key
                 break
 
+        # Regler ziehen: solange die Taste hält, folgt der Wert der Maus.
+        if dragging_delay and renderer.options_delay_track is not None:
+            settings.set('resolve_delay',
+                         renderer.delay_slider_value(renderer.options_delay_track, mx))
+
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 pygame.quit(); sys.exit()
+            elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
+                dragging_delay = False
             elif event.type == pygame.KEYDOWN:
                 if event.key == pygame.K_ESCAPE:
-                    return
+                    if confirm is not None:
+                        confirm = None
+                    else:
+                        return None
                 elif event.key == pygame.K_F11:
                     dm.toggle_fullscreen()
                     renderer.set_display_info(*dm.get_display_info())
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                if confirm is not None:
+                    for rect, key in confirm_rects:
+                        if rect.collidepoint(mx, my):
+                            if key == 'confirm_yes':
+                                if confirm == 'all':
+                                    clear_everything()
+                                    # Auflösung/Vollbild stehen jetzt wieder auf
+                                    # den Auslieferungswerten – Fenster neu bauen.
+                                    dm.reload_settings()
+                                    renderer.set_display_info(*dm.get_display_info())
+                                    return 'reset'
+                                clear_campaign_progress(confirm)
+                            confirm = None
+                            break
+                    continue
                 for rect, key in btn_rects:
                     if rect.collidepoint(mx, my):
                         if key == 'back':
-                            return
+                            return None
                         elif key == 'fullscreen':
                             dm.toggle_fullscreen()
                             renderer.set_display_info(*dm.get_display_info())
@@ -969,6 +1167,16 @@ def run_options(dm, clock, renderer):
                             renderer.set_display_info(*dm.get_display_info())
                         elif isinstance(key, tuple) and key[0] == 'lang':
                             settings.set('language', key[1])
+                        elif key == 'resolve_delay':
+                            if renderer.options_delay_track is not None:
+                                settings.set('resolve_delay',
+                                             renderer.delay_slider_value(
+                                                 renderer.options_delay_track, mx))
+                                dragging_delay = True
+                        elif isinstance(key, tuple) and key[0] == 'clear':
+                            confirm = ('all' if key[1] == 'all'
+                                       else difficulty.EASY if key[1] == 'beltane'
+                                       else difficulty.HARD)
                         elif key in (difficulty.EASY, difficulty.HARD):
                             difficulty.set(key)
                         break
@@ -1097,13 +1305,13 @@ def run_game(dm, clock, renderer, gs, highscores):
     save_flash_t      = 0.0
     show_quit_confirm = False
     quit_hover        = None
+    show_help         = False
 
     # Doppelklick-Tracking für Slots 1-12 und Speicherslots
     _dblclick_slot         = None
     _dblclick_slot_time    = 0
     _dblclick_storage      = None
     _dblclick_storage_time = 0
-    DBLCLICK_MS            = 300
 
     while True:
         dt = clock.tick(FPS) / 1000.0
@@ -1141,8 +1349,18 @@ def run_game(dm, clock, renderer, gs, highscores):
         mx, my      = dm.get_mouse()
         renderer.mouse = (mx, my)
         modal_rects = renderer.draw(gs)
-        save_rect, leave_rect = renderer.draw_ingame_system_buttons(
-            save_flash_t, save_blocked, mx, my)
+        if gs.death_anim is not None:
+            # Während der Todesanimation gehört der Bildschirm ihr allein. Die
+            # Systemknöpfe stecken im eingefrorenen Brett-Schnappschuss und
+            # fliegen mit den Splittern davon; live gezeichnet würden sie
+            # danach auf dem Schwarz stehen bleiben. Anklickbar sind sie bei
+            # Spielende ohnehin nicht (s. game_over-Zweig unten).
+            save_rect = leave_rect = help_rect = pygame.Rect(-100, -100, 1, 1)
+        else:
+            save_rect, leave_rect, help_rect = renderer.draw_ingame_system_buttons(
+                save_flash_t, save_blocked, mx, my)
+            if show_help:
+                renderer.draw_help_overlay(gs)
 
         quit_overlay_rects = None
         if show_quit_confirm:
@@ -1163,7 +1381,7 @@ def run_game(dm, clock, renderer, gs, highscores):
             pygame.event.clear(pygame.MOUSEBUTTONDOWN)
             pygame.event.clear(pygame.MOUSEBUTTONUP)
             gs.auto_push_flush = False
-        if gs.auto_push_active() or gs.flip_anim_locked():
+        if gs.auto_push_active() or gs.flip_anim_locked() or gs.death_input_locked():
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
                     pygame.quit(); sys.exit()
@@ -1180,6 +1398,18 @@ def run_game(dm, clock, renderer, gs, highscores):
                 dm.toggle_fullscreen()
                 renderer.set_display_info(*dm.get_display_info())
                 continue
+
+            # ── Spielzug-Übersicht (modal, ändert nichts am Spiel) ────────
+            # Sie schluckt alle Klicks: wer die Übersicht liest, soll nicht
+            # nebenbei versehentlich einen Zug auslösen.
+            elif show_help:
+                if (event.type == pygame.KEYDOWN
+                        and event.key in (pygame.K_SPACE, pygame.K_RETURN,
+                                          pygame.K_ESCAPE)):
+                    show_help = False
+                elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                    if help_rect.collidepoint(mx, my):
+                        show_help = False
 
             # ── Quit-Bestätigung (modal) ──────────────────────────────────
             elif show_quit_confirm:
@@ -1225,6 +1455,26 @@ def run_game(dm, clock, renderer, gs, highscores):
                 if save_rect.collidepoint(mx, my) and not save_blocked:
                     save_game(gs)
                     save_flash_t = 0.7
+                    continue
+                if help_rect.collidepoint(mx, my):
+                    show_help = True
+                    continue
+
+                # Die beiden Aktionsknöpfe senden nur ihre Taste – die ganze
+                # Logik (samt Sperren) hängt weiter am KEYDOWN-Zweig unten.
+                _space_r, _enter_r = renderer.action_button_rects()
+                if _space_r.collidepoint(mx, my):
+                    pygame.event.post(pygame.event.Event(
+                        pygame.KEYDOWN, key=pygame.K_SPACE, mod=0, unicode=' '))
+                    continue
+                if _enter_r.collidepoint(mx, my):
+                    pygame.event.post(pygame.event.Event(
+                        pygame.KEYDOWN, key=pygame.K_RETURN, mod=0, unicode='\r'))
+                    continue
+
+                # Projektionen sind reine Vorausschau: ein Klick darauf darf
+                # nicht die verdeckte Brettkarte treffen. Er löst die Kette auf.
+                if renderer.click_hits_projection(mx, my):
                     continue
 
                 # Spielmodale
@@ -1282,10 +1532,20 @@ def run_game(dm, clock, renderer, gs, highscores):
                                 break
                     continue
 
+                if gs.ferne_wahl is not None:
+                    for rect, idx in (modal_rects or []):
+                        if rect and rect.collidepoint(mx, my):
+                            gs.commit_ferne_wahl(idx)
+                            break
+                    continue
+
                 if gs.weitere_viewing is not None:
                     for rect, idx in (modal_rects or []):
                         if rect and rect.collidepoint(mx, my):
-                            gs.commit_weitere_viewing(idx)
+                            if isinstance(idx, int):
+                                gs.click_weitere_viewing_ziehen(idx)
+                            else:
+                                gs.commit_weitere_viewing(idx)
                             break
                     continue
 
@@ -1293,6 +1553,19 @@ def run_game(dm, clock, renderer, gs, highscores):
                     for rect, idx in (modal_rects or []):
                         if rect and rect.collidepoint(mx, my):
                             gs.commit_archiv_viewing(idx)
+                            break
+                    continue
+
+                # Nachschlage-Overlay (Ablage/Archiv durchblättern)
+                if gs.pile_browse is not None:
+                    for rect, key in (modal_rects or []):
+                        if rect and rect.collidepoint(mx, my):
+                            if key == 'prev':
+                                gs.pile_browse_step(-1)
+                            elif key == 'next':
+                                gs.pile_browse_step(1)
+                            else:
+                                gs.close_pile_browse()
                             break
                     continue
 
@@ -1345,6 +1618,17 @@ def run_game(dm, clock, renderer, gs, highscores):
                         gs.pending_storage_select = None
                     continue
 
+                # Aufklapp-Dreiecke auf Ablage und Archiv: müssen VOR dem
+                # Archiv-Klick geprüft werden, sie liegen auf der Deckkarte.
+                if (renderer.disc_browse_rect
+                        and renderer.disc_browse_rect.collidepoint(mx, my)):
+                    gs.open_pile_browse('discard')
+                    continue
+                if (renderer.archiv_browse_rect
+                        and renderer.archiv_browse_rect.collidepoint(mx, my)):
+                    gs.open_pile_browse('archiv')
+                    continue
+
                 if renderer.weitere_rect and renderer.weitere_rect.collidepoint(mx, my):
                     gs.click_weitere_optionen()
                     continue
@@ -1392,6 +1676,19 @@ def run_game(dm, clock, renderer, gs, highscores):
                         switch_clicked = True
                         break
                 if switch_clicked:
+                    continue
+
+                # ── Tauschgriff (Kontakt): senkrechtes Kartenpaar tauschen ────
+                # Muss VOR den Slots stehen; die Griffe liegen zwar in der Lücke
+                # zwischen den Reihen, aber die Reihenfolge macht die Absicht
+                # eindeutig (wie beim Switch-Pfeil).
+                swap_clicked = False
+                for srect, sidx in getattr(renderer, 'swap_arrow_rects', []):
+                    if srect.collidepoint(mx, my):
+                        gs.swap_slots(sidx)
+                        swap_clicked = True
+                        break
+                if swap_clicked:
                     continue
 
                 # ── Slot 1-12 (CT_CHOICE direkt; sonst Doppelklick-Priorität) ──
@@ -1471,6 +1768,12 @@ def run_game(dm, clock, renderer, gs, highscores):
                         gs.lange_hand_mode = False
                     continue
 
+                if gs.ferne_wahl is not None:
+                    if event.key in (pygame.K_SPACE, pygame.K_RETURN,
+                                     pygame.K_ESCAPE):
+                        gs.commit_ferne_wahl(None)
+                    continue
+
                 if gs.weitere_viewing is not None:
                     if event.key in (pygame.K_SPACE, pygame.K_RETURN):
                         gs.commit_weitere_viewing(None)
@@ -1483,6 +1786,15 @@ def run_game(dm, clock, renderer, gs, highscores):
                     elif event.key == pygame.K_ESCAPE:
                         gs.commit_archiv_viewing('cancel')
                     continue
+                if gs.pile_browse is not None:
+                    if event.key in (pygame.K_SPACE, pygame.K_RETURN,
+                                     pygame.K_ESCAPE):
+                        gs.close_pile_browse()
+                    elif event.key in (pygame.K_RIGHT, pygame.K_DOWN):
+                        gs.pile_browse_step(1)
+                    elif event.key in (pygame.K_LEFT, pygame.K_UP):
+                        gs.pile_browse_step(-1)
+                    continue
 
                 if event.key == pygame.K_ESCAPE:
                     if not shuffling:
@@ -1494,14 +1806,7 @@ def run_game(dm, clock, renderer, gs, highscores):
                 elif event.key == pygame.K_RETURN:
                     if not shuffling and not animating:
                         if not gs.selection:
-                            deadly_open = any(
-                                sp is not None
-                                and sp.card.card_type == CT_DANGER
-                                and not sp.face_down
-                                and getattr(sp.card, 'tödlich', False)
-                                for sp in gs.slots
-                            )
-                            if not deadly_open:
+                            if not gs.enter_mischen_gesperrt():
                                 gs.reshuffle_manual()
                         else:
                             gs.commit_turn()
@@ -1606,7 +1911,12 @@ def main():
             run_highscores_screen(dm, clock, renderer, highscores, defeats)
 
         elif result == 'options':
-            run_options(dm, clock, renderer)
+            if run_options(dm, clock, renderer) == 'reset':
+                # „Alles löschen": Listen leeren und zurück ins Hauptmenü –
+                # die Kampagnenwahl und das Tutorial fragen wieder von vorn.
+                highscores[:] = []
+                defeats[:]    = []
+                renderer.reset_character_select_clouds()
 
     pygame.quit()
     sys.exit()

@@ -301,6 +301,8 @@ def _build_tree(root_card, op_keys):
             if len(entry) == 3 and entry[0] == 'wahl':
                 _, keys, _ = entry
                 result.extend(k for k in keys if k in op_keys)
+            elif len(entry) == 2 and entry[0] == 'wahl_wird_zu':
+                result.extend(k for k in entry[1] if k in op_keys)
             elif len(entry) == 4 and entry[0] == 'legen_n':
                 k = entry[1]
                 if k in op_keys:
